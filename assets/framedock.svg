@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#123b3a"/>
+      <stop offset="1" stop-color="#0a1e24"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7ead2"/>
+      <stop offset="1" stop-color="#e4c79f"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9aeee2"/>
+      <stop offset="1" stop-color="#42a99f"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="32" fill="url(#bg)"/>
+  <g transform="rotate(-10 64 64)">
+    <rect x="26" y="30" width="72" height="56" rx="12" fill="#0e2a2c" opacity=".55"/>
+    <rect x="26" y="34" width="72" height="56" rx="12" fill="#c9a475"/>
+  </g>
+  <g transform="rotate(4 64 64)">
+    <rect x="24" y="38" width="80" height="58" rx="14" fill="url(#card)"/>
+    <rect x="34" y="48" width="60" height="38" rx="8" fill="#16383a"/>
+    <circle cx="64" cy="67" r="16" fill="#0c2326"/>
+    <circle cx="64" cy="67" r="11" fill="url(#lens)"/>
+    <circle cx="60" cy="63" r="4" fill="#d9fff9" opacity=".85"/>
+    <circle cx="95" cy="48" r="4" fill="#e8b06a"/>
+  </g>
+  <path d="M20 98c10 8 22 12 36 12" stroke="#5fd0c0" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+</svg>

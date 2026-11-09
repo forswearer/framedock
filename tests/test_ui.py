@@ -1,0 +1,440 @@
+import os
+os.environ['QT_QPA_PLATFORM']='offscreen'
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEventLoop,QTimer,QByteArray,QSize,Qt
+from PySide6.QtGui import QImage,QColor,QPainter
+from framedock.core import Config,Library
+from framedock.ui import Window
+from framedock.discord_api import DiscordError
+from framedock.i18n import get_language,set_language,tr,trf
+
+class ChannelRefreshTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.config=Config(self.temp.name);self.config.save(capture_dir=str(Path(self.temp.name)/'captures'));self.config.save_token('test-only')
+        self.config.save(channels=[{'id':'123','name':'старый'}]);self.lib=Library(self.config.root);self.window=Window(self.config,self.lib,services=False)
+    def tearDown(self):
+        set_language('en');self.window.timer.stop();self.window.close();self.window.deleteLater();self.app.processEvents();self.temp.cleanup()
+    def finish_tasks(self):
+        loop=QEventLoop();timer=QTimer();timer.timeout.connect(lambda:loop.quit() if not self.window.tasks else None);timer.start(10)
+        QTimer.singleShot(1500,loop.quit);loop.exec();timer.stop();self.assertFalse(self.window.tasks)
+    def wait_thumbnails(self):
+        loop=QEventLoop();timer=QTimer();timer.timeout.connect(lambda:loop.quit() if not self.window.thumbnail_pending else None);timer.start(10)
+        QTimer.singleShot(5000,loop.quit);loop.exec();timer.stop();self.app.processEvents()
+    def cards(self):
+        return [self.window.grid.item(i).data(Qt.UserRole) for i in range(self.window.grid.count()) if self.window.grid.item(i).data(Qt.UserRole)]
+    def headers(self):
+        return [self.window.grid.item(i) for i in range(self.window.grid.count()) if self.window.grid.item(i).data(Qt.UserRole+1)]
+    def test_refresh_adds_new_channel_and_keeps_current_selection(self):
+        self.window.channel.setCurrentIndex(1)
+        with patch('framedock.ui.Discord') as client:
+            client.return_value.channels.return_value=[{'id':'123','name':'старый'},{'id':'456','name':'новый'}]
+            self.window.reload_channels();self.finish_tasks()
+        self.assertGreater(self.window.channel.findData('456'),0)
+        self.assertEqual(self.window.channel.currentData(),'123')
+        self.assertTrue(self.window.channel_reload.isEnabled())
+        self.assertEqual(len(Config(self.config.root).get('channels')),2)
+    def test_failed_refresh_keeps_cached_channels_and_reenables_button(self):
+        with patch('framedock.ui.Discord') as client:
+            client.return_value.channels.side_effect=DiscordError('Нет доступа',403)
+            self.window.reload_channels();self.finish_tasks()
+        self.assertGreater(self.window.channel.findData('123'),0)
+        self.assertTrue(self.window.channel_reload.isEnabled())
+        self.assertFalse(self.window.channels_loading)
+    def test_caption_draft_is_saved_to_its_original_selection(self):
+        for name in ['one.png','two.png']:
+            path=Path(self.temp.name)/name;path.write_bytes(b'image');self.lib.add(path)
+        self.window.refresh(force=True);first=next(self.window.grid.item(i) for i in range(self.window.grid.count()) if self.window.grid.item(i).data(Qt.UserRole));first.setSelected(True);item_id=self.window.selected[0]
+        self.window.title_edit.setText('Моя подпись');self.window.metadata_edited();first.setSelected(False)
+        self.assertEqual(self.lib.get(item_id)['title'],'Моя подпись')
+        self.assertFalse(self.window.inspector.isVisible())
+
+    def test_batch_send_preserves_existing_captions_when_fields_are_blank(self):
+        ids=[]
+        for i in range(2):
+            path=Path(self.temp.name)/f'image-{i}.png';path.write_bytes(b'image')
+            item_id=self.lib.add(path);self.lib.update(item_id,title=f'Подпись {i}');ids.append(item_id)
+        self.window.refresh(force=True);self.window.grid.selectAll();self.window.channel.setCurrentIndex(1);self.window.enqueue()
+        self.assertEqual([self.lib.get(i)['title'] for i in ids],['Подпись 0','Подпись 1'])
+        self.assertTrue(all(self.lib.get(i)['status']=='queued' for i in ids))
+    def test_dropped_image_is_imported_and_overlay_tracks_the_drag(self):
+        from PySide6.QtCore import QMimeData,QPoint,QPointF,QUrl,Qt
+        from PySide6.QtGui import QDragEnterEvent,QDropEvent
+        image=QImage(40,30,QImage.Format_RGB32);image.fill(QColor('#335577'))
+        source=Path(self.temp.name)/'incoming.png';self.assertTrue(image.save(str(source)))
+        mime=QMimeData();mime.setUrls([QUrl.fromLocalFile(str(source))])
+        self.window.show();self.app.processEvents()
+        enter=QDragEnterEvent(QPoint(10,10),Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier)
+        self.window.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted());self.assertTrue(self.window.drop_overlay.isVisible())
+        self.window.dropEvent(QDropEvent(QPointF(10,10),Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier))
+        self.assertTrue(self.window.drop_overlay.isHidden())
+        self.finish_tasks();self.app.processEvents()
+        rows=[row for row in self.lib.rows('all') if row['source']=='drop']
+        self.assertEqual(len(rows),1)
+        self.assertTrue(Path(rows[0]['path']).exists())
+    def test_gallery_groups_by_day_and_toggles_sort_order(self):
+        import time
+        created={
+            'first':time.mktime(time.strptime('2026-01-01 12:00','%Y-%m-%d %H:%M')),
+            'second':time.mktime(time.strptime('2026-01-01 13:00','%Y-%m-%d %H:%M')),
+            'third':time.mktime(time.strptime('2026-01-03 12:00','%Y-%m-%d %H:%M')),
+        }
+        ids={}
+        for name,stamp in created.items():
+            path=Path(self.temp.name)/f'{name}.png';path.write_bytes(b'image')
+            ids[name]=self.lib.add(path,created=stamp)
+        self.config.save(sort_order='newest');self.window.refresh(force=True)
+        self.assertEqual(len(self.cards()),3);self.assertEqual(len(self.headers()),2)
+        self.assertEqual(self.cards()[0]['id'],ids['third'])
+        self.assertFalse(self.headers()[0].flags() & Qt.ItemIsSelectable)
+        self.assertTrue(self.window.group_button.isChecked())
+        self.assertEqual(self.window.group_button.text(),'By date')
+        self.window.toggle_sort()
+        self.assertEqual(self.window.config.get('sort_order'),'oldest')
+        self.assertEqual(Config(self.config.root).get('sort_order'),'oldest')
+        self.assertEqual(self.cards()[0]['id'],ids['first'])
+        self.assertEqual(self.window.sort_button.text(),'Oldest first')
+        self.window.toggle_group()
+        self.assertFalse(self.window.config.get('group_by_day'))
+        self.assertFalse(self.window.group_button.isChecked())
+        self.assertEqual(self.headers(),[]);self.assertEqual(len(self.cards()),3)
+        self.assertFalse(Config(self.config.root).get('group_by_day'))
+        self.window.toggle_group()
+        self.assertTrue(self.window.group_button.isChecked())
+        self.assertEqual(len(self.headers()),2)
+    def test_tag_editor_filters_and_search_finds_tags(self):
+        path=Path(self.temp.name)/'tagged.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.lib.set_tags(item_id,['Work','Home']);self.window.refresh(force=True)
+        self.window.select_id(item_id)
+        self.assertEqual(self.window.tags_edit.text(),'Home, Work')
+        self.assertTrue(self.window.tags_edit.isEnabled())
+        self.window.tags_edit.setText('Work, Urgent')
+        self.window.tags_edited(self.window.tags_edit.text())
+        self.window.save_tags()
+        self.assertEqual(self.lib.tags_for(item_id),['Urgent','Work'])
+        self.assertEqual(self.cards()[0]['tags'],['Urgent','Work'])
+        self.window.set_tag_filter('URGENT')
+        self.assertEqual(len(self.cards()),1)
+        self.assertEqual(self.window.active_tag,'urgent')
+        self.assertEqual(self.window.tag_button.text(),'#Urgent')
+        self.assertTrue(self.window.tag_button.isChecked())
+        self.window.search.setText('urgent');self.app.processEvents()
+        self.assertEqual(len(self.cards()),1)
+        self.window.search.clear();self.window.set_tag_filter('');self.app.processEvents()
+        self.assertEqual(len(self.cards()),1)
+        self.assertFalse(self.window.tag_button.isChecked())
+        trashed=Path(self.temp.name)/'tagged-trash.png';trashed.write_bytes(b'image');trashed_id=self.lib.add(trashed)
+        self.lib.set_tags(trashed_id,['old']);self.lib.trash([trashed_id])
+        self.window.set_tag_filter('old')
+        self.assertEqual(self.window.grid.count(),0)
+        self.assertEqual(self.window.empty.title.text(),'No screenshots with this tag')
+        self.assertEqual(self.window.empty.action.text(),'Clear tag filter')
+        self.window.empty.action.click();self.assertEqual(self.window.active_tag,'')
+        self.window.select_id(item_id)
+        self.window.tags_edit.setText('x'*33)
+        self.window.tags_edited(self.window.tags_edit.text())
+        self.window.save_tags()
+        self.assertIn('longer than 32',self.window.toast.text())
+    def test_collection_tabs_filter_and_inspector_assigns_photos(self):
+        ids=[]
+        for name in ('collect-one.png','collect-two.png'):
+            path=Path(self.temp.name)/name;path.write_bytes(b'image');ids.append(self.lib.add(path))
+        collection=self.lib.add_collection('Elden Ring','#5fd0c0')
+        self.lib.set_collection([ids[0]],collection)
+        self.window.rebuild_collection_buttons();self.window.show_gallery('all');self.window.show_collection(collection)
+        self.assertEqual([row['id'] for row in self.cards()],[ids[0]])
+        self.window.show_collection('')
+        self.assertEqual(len(self.cards()),2)
+        self.window.select_id(ids[1])
+        self.window.move_selected_to_collection(collection);self.app.processEvents()
+        self.assertEqual(self.lib.get(ids[1])['collection_id'],collection)
+    def test_editor_renders_annotations_and_saves_a_copy(self):
+        from framedock.editor import EditorDialog
+        path=Path(self.temp.name)/'editable.png'
+        canvas=QImage(320,180,QImage.Format_RGB32);canvas.fill(QColor('#ffffff'));canvas.save(str(path),'PNG')
+        dialog=EditorDialog(path,self.config,self.lib,self.window)
+        dialog.canvas.annotations=[
+            {'kind':'rect','x1':10,'y1':10,'x2':160,'y2':70,'color':'#ff6464'},
+            {'kind':'arrow','x1':20,'y1':150,'x2':250,'y2':100,'color':'#e8b06a'},
+            {'kind':'pixelate','x1':180,'y1':20,'x2':300,'y2':90,'color':'#5fd0c0'},
+            {'kind':'text','x1':15,'y1':120,'x2':15,'y2':120,'text':'Edited','color':'#222222'},
+        ]
+        rendered=dialog.canvas.render_result()
+        self.assertFalse(rendered.isNull());self.assertEqual(rendered.size(),canvas.size())
+        dialog.save_copy()
+        self.assertIsNotNone(dialog.saved_id)
+        saved=self.lib.get(dialog.saved_id)
+        self.assertTrue(Path(saved['path']).exists())
+        self.assertTrue(saved['name'].startswith('edit-'))
+        dialog.close()
+    def test_editor_pixelation_and_redaction_change_pixels(self):
+        from framedock.editor import EditorCanvas
+        image=QImage(100,100,QImage.Format_RGB32);painter=QPainter(image)
+        for y in range(100):
+            for x in range(100):painter.setPen(QColor((x*7)%255,(y*11)%255,(x+y)*3%255));painter.drawPoint(x,y)
+        painter.end()
+        canvas=EditorCanvas(image);canvas.annotations=[{'kind':'pixelate','x1':10,'y1':10,'x2':90,'y2':90,'color':'#5fd0c0'}]
+        output=canvas.render_result();same=sum(1 for y in range(20,80) for x in range(20,80) if output.pixelColor(x,y)==image.pixelColor(x,y));self.assertEqual(same,0)
+        canvas.annotations=[{'kind':'redact','x1':10,'y1':10,'x2':90,'y2':90,'color':'#000000'}]
+        output=canvas.render_result();black=sum(1 for y in range(20,80) for x in range(20,80) if output.pixelColor(x,y)==QColor('#000000'));self.assertEqual(black,3600)
+    def test_archived_photo_hides_discord_send_controls(self):
+        path=Path(self.temp.name)/'archived.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.lib.update(item_id,status='archived')
+        self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
+        self.assertFalse(self.window.discord_box.isVisible())
+        self.assertIn('Screenshot',self.window.item_info.text())
+    def test_favorite_updates_the_selected_photo_and_filter(self):
+        path=Path(self.temp.name)/'favorite.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
+        self.window.favorite_button.click();self.app.processEvents()
+        self.assertEqual(self.lib.get(item_id)['favorite'],1)
+        self.assertTrue(self.window.favorite_button.isChecked())
+        self.window.show_gallery('favorites');self.assertEqual([row['id'] for row in self.cards()],[item_id])
+    def test_notes_autosave_are_searchable_and_can_be_cleared(self):
+        path=Path(self.temp.name)/'noted.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
+        self.window.description.setPlainText('A very important note');self.window.flush_metadata()
+        self.assertEqual(self.lib.get(item_id)['description'],'A very important note')
+        self.assertIn('Saved',self.window.notes_status.text())
+        self.assertIn('21 / 4096',self.window.notes_count.text())
+        self.window.search.setText('important');self.app.processEvents();self.assertEqual([row['id'] for row in self.cards()],[item_id])
+        self.window.search.clear();self.window.select_id(item_id);self.window.clear_notes();self.window.flush_metadata()
+        self.assertEqual(self.lib.get(item_id)['description'],'')
+    def test_long_note_draft_survives_selection_change(self):
+        first=Path(self.temp.name)/'draft-one.png';second=Path(self.temp.name)/'draft-two.png'
+        first.write_bytes(b'image');second.write_bytes(b'image');first_id=self.lib.add(first);second_id=self.lib.add(second)
+        self.window.show_gallery('all');self.window.select_id(first_id);self.app.processEvents()
+        text='x'*4097;self.window.description.setPlainText(text);self.window.flush_metadata()
+        self.assertEqual(self.lib.get(first_id)['description'],'')
+        self.assertIn('Draft not saved',self.window.notes_status.text())
+        self.window.select_id(second_id);self.app.processEvents();self.window.select_id(first_id);self.app.processEvents()
+        self.assertEqual(self.window.description.toPlainText(),text)
+    def test_ocr_text_is_searchable_and_shown_in_inspector(self):
+        path=Path(self.temp.name)/'ocr.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.lib.ocr_save(item_id,'Invoice total 42\nMeeting notes in Aurora','eng+rus',path.stat().st_mtime)
+        self.window.refresh(force=True)
+        self.window.search.setText('invoice');self.app.processEvents()
+        self.assertEqual([row['id'] for row in self.cards()],[item_id])
+        self.window.select_id(item_id)
+        self.assertIn('Invoice total 42',self.window.ocr_label.text())
+        self.assertFalse(self.window.ocr_label.isHidden())
+        self.window.search.setText('invoice missing');self.app.processEvents()
+        self.assertEqual(self.cards(),[])
+    def test_multiple_selection_uses_batch_tag_editor(self):
+        ids=[]
+        for name in ('batch-one.png','batch-two.png'):
+            path=Path(self.temp.name)/name;path.write_bytes(b'image');ids.append(self.lib.add(path))
+        self.lib.set_tags(ids[0],['Work']);self.lib.set_tags(ids[1],['Home','Work'])
+        self.window.refresh(force=True);self.window.select_ids(ids);self.app.processEvents()
+        self.assertEqual(self.window.inspector_stack.currentIndex(),2)
+        self.assertIn('2',self.window.multi_title.text())
+        self.window.select_id(ids[0]);self.app.processEvents()
+        self.assertEqual(self.window.inspector_stack.currentIndex(),1)
+        self.assertEqual(self.window.tags_edit.text(),'Work')
+        self.window.toggle_select_mode(True);self.window.select_all_photos();self.app.processEvents()
+        self.assertTrue(self.window.select_mode);self.assertEqual(self.window.inspector_stack.currentIndex(),2)
+    def test_empty_trash_requires_confirmation_before_deleting_files(self):
+        path=Path(self.temp.name)/'trash-me.png';path.write_bytes(b'image');item_id=self.lib.add(path);self.lib.trash([item_id])
+        self.window.show_gallery('trash');self.app.processEvents()
+        class FakeMessageBox:
+            Warning=1;DestructiveRole=2;RejectRole=3
+            def __init__(self,parent=None):self.clicked=None;self.delete=None
+            def setIcon(self,*args):pass
+            def setWindowTitle(self,*args):pass
+            def setText(self,text):self.text=text
+            def setInformativeText(self,text):self.info=text
+            def addButton(self,text,role):
+                button=object();self.delete=button if role==self.DestructiveRole else self.delete
+                if role==self.RejectRole:self.cancel=button
+                return button
+            def setDefaultButton(self,button):pass
+            def exec(self):self.clicked=self.delete if FakeMessageBox.confirm else self.cancel
+            def clickedButton(self):return self.clicked
+        FakeMessageBox.confirm=False
+        with patch('framedock.ui.QMessageBox',FakeMessageBox):self.window.empty_trash()
+        self.assertTrue(path.exists());self.assertEqual(self.lib.get(item_id)['status'],'trash')
+        FakeMessageBox.confirm=True
+        with patch('framedock.ui.QMessageBox',FakeMessageBox):self.window.empty_trash()
+        self.assertFalse(path.exists());self.assertIsNone(self.lib.get(item_id));self.assertEqual(self.lib.rows('trash'),[])
+    def test_keep_newest_moves_duplicates_to_trash_and_merges_metadata(self):
+        old=Path(self.temp.name)/'dup-old.png';new=Path(self.temp.name)/'dup-new.png'
+        old.write_bytes(b'same-bytes');new.write_bytes(b'same-bytes')
+        old_id=self.lib.add(old,created=1000);new_id=self.lib.add(new,created=2000)
+        self.lib.set_tags(old_id,['old']);self.lib.set_tags(new_id,['new'])
+        self.lib.update(old_id,description='old note');self.lib.update(new_id,description='new note')
+        self.window.refresh(force=True)
+        groups=self.lib.duplicate_groups();self.assertEqual(len(groups),1)
+        class FakeItem:
+            def data(self,role):return groups[0]
+        class FakeMessageBox:
+            Warning=1;AcceptRole=2;RejectRole=3;confirm=True
+            def __init__(self,parent=None):self.clicked=None;self.delete=None
+            def setIcon(self,*args):pass
+            def setWindowTitle(self,*args):pass
+            def setText(self,*args):pass
+            def setInformativeText(self,*args):pass
+            def addButton(self,text,role):
+                button=object()
+                if role==self.AcceptRole:self.delete=button
+                if role==self.RejectRole:self.cancel=button
+                return button
+            def setDefaultButton(self,button):pass
+            def exec(self):self.clicked=self.delete if FakeMessageBox.confirm else self.cancel
+            def clickedButton(self):return self.clicked
+        with patch('framedock.ui.QMessageBox',FakeMessageBox):self.window.remove_duplicate_extras(None,FakeItem())
+        self.assertTrue(old.exists());self.assertTrue(new.exists())
+        self.assertEqual(self.lib.get(old_id)['status'],'trash')
+        kept=self.lib.get(new_id);self.assertEqual(set(kept['tags']),{'old','new'});self.assertIn('old note',kept['description'])
+    def test_thumbnail_cache_can_be_cleared_from_storage(self):
+        cache=Path(self.config.root)/'cache'/'thumbnails';cache.mkdir(parents=True);thumb=cache/'thumb.png';thumb.write_bytes(b'cache')
+        class FakeMessageBox:
+            Question=1;AcceptRole=2;RejectRole=3;confirm=True
+            def __init__(self,parent=None):self.clicked=None;self.clear=None
+            def setIcon(self,*args):pass
+            def setWindowTitle(self,*args):pass
+            def setText(self,*args):pass
+            def setInformativeText(self,*args):pass
+            def addButton(self,text,role):
+                button=object()
+                if role==self.AcceptRole:self.clear=button
+                if role==self.RejectRole:self.cancel=button
+                return button
+            def setDefaultButton(self,button):pass
+            def exec(self):self.clicked=self.clear if FakeMessageBox.confirm else self.cancel
+            def clickedButton(self):return self.clicked
+        with patch('framedock.ui.QMessageBox',FakeMessageBox):self.window.clear_thumbnail_cache()
+        self.assertFalse(thumb.exists());self.assertIn('Cache cleared',self.window.toast.text())
+    def test_network_badge_reports_connection_states(self):
+        self.window.network_status('Discord не подключён')
+        self.assertEqual(self.window.network_badge.text(),'Discord not connected')
+        self.assertEqual(self.window.network_badge.property('state'),'muted')
+        self.window.network_status('Отправляю снимок…')
+        self.assertEqual(self.window.network_badge.text(),'Sending screenshot…')
+        self.assertEqual(self.window.network_badge.property('state'),'busy')
+        self.window.network_status('Нет соединения с Discord.')
+        self.assertEqual(self.window.network_badge.text(),'No connection to Discord.')
+        self.assertEqual(self.window.network_badge.property('state'),'warn')
+        self.window.network_status('Discord подключён')
+        self.assertEqual(self.window.network_badge.property('state'),'ok')
+    def test_library_refresh_without_token_does_not_open_settings(self):
+        self.window.show_gallery('inbox');self.config.save_token('')
+        self.window.refresh_all()
+        self.assertEqual(self.window.stack.currentIndex(),self.window.pages['gallery'])
+    def test_search_empty_state_offers_clear_action(self):
+        self.window.search.setText('zzz')
+        self.assertEqual(self.window.empty.title.text(),'No matches')
+        self.assertIn('zzz',self.window.empty.hint.text())
+        self.assertFalse(self.window.empty.hint.text().startswith('Ничего'))
+        self.assertFalse(self.window.empty.action.isHidden())
+        self.assertEqual(self.window.empty.action.text(),'Clear search')
+        self.window.empty.action.click()
+        self.assertEqual(self.window.search.text(),'')
+        self.assertEqual(self.window.empty.title.text(),'No screenshots yet')
+        self.assertEqual(self.window.empty.action.text(),'Take a screenshot')
+    def test_filter_empty_state_uses_contextual_text(self):
+        self.window.show_gallery('trash')
+        self.assertEqual(self.window.empty.title.text(),'Trash is empty')
+        self.assertTrue(self.window.empty.action.isHidden())
+        self.window.show_gallery('queue')
+        self.assertEqual(self.window.empty.title.text(),'Nothing queued')
+    def test_unshown_window_keeps_previously_saved_geometry(self):
+        self.config.save(window_geometry='AQBC');self.window.services=True
+        with patch.object(type(self.window),'saveGeometry',return_value=QByteArray()):self.window.save_geometry()
+        self.assertEqual(Config(self.config.root).get('window_geometry'),'AQBC')
+    def test_thumbnail_is_generated_once_at_card_size(self):
+        image=QImage(1600,1000,QImage.Format_RGB32);image.fill(QColor('#335577'))
+        path=Path(self.temp.name)/'big.png';image.save(str(path))
+        self.lib.add(path);self.window.refresh(force=True)
+        self.assertTrue(self.window.thumbnail(str(path)).isNull())
+        self.wait_thumbnails()
+        pix=self.window.thumbnail(str(path))
+        self.assertFalse(pix.isNull())
+        self.assertLessEqual(pix.width(),self.window.thumbnail_size.width())
+        self.assertLessEqual(pix.height(),self.window.thumbnail_size.height())
+        files=list((self.config.root/'cache'/'thumbnails').glob('*.png'))
+        self.assertEqual(len(files),1)
+        again=self.window.thumbnail(str(path))
+        self.assertEqual(again.cacheKey(),pix.cacheKey())
+        first=self.window.card_pixmap(pix,QSize(229,143))
+        second=self.window.card_pixmap(pix,QSize(229,143))
+        self.assertIs(first,second)
+        self.assertLessEqual(first.width(),229)
+        self.assertLessEqual(first.height(),143)
+    def test_thumbnail_cache_version_clears_stale_files(self):
+        directory=self.config.root/'cache'/'thumbnails';directory.mkdir(parents=True,exist_ok=True)
+        stale=directory/'stale.png';stale.write_bytes(b'old')
+        self.lib.set_meta('thumbnail_cache_version','ancient')
+        self.window.prepare_thumbnail_cache()
+        self.assertFalse(stale.exists())
+        self.assertEqual(self.lib.meta('thumbnail_cache_version'),self.window.thumbnail_version)
+
+class LanguageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.config=Config(self.temp.name);self.lib=Library(self.config.root)
+    def tearDown(self):
+        set_language('en')
+        if getattr(self,'window',None):
+            self.window.timer.stop();self.window.close();self.window.deleteLater();self.app.processEvents()
+        self.temp.cleanup()
+    def test_viewer_fits_and_zooms_with_bounded_panning_and_wrapping(self):
+        from framedock.ui import FullscreenImage
+        from PySide6.QtCore import QPointF
+        self.window=Window(self.config,self.lib,services=False)
+        paths=[]
+        for name,size,color in [('wide.png',(400,200),'#335577'),('tall.png',(200,400),'#773355')]:
+            image=QImage(*size,QImage.Format_RGB32);image.fill(QColor(color))
+            path=Path(self.temp.name)/name;self.assertTrue(image.save(str(path)));paths.append(str(path))
+        viewer=FullscreenImage(paths,0,self.window);viewer.resize(900,700);viewer.show();self.app.processEvents()
+        canvas=viewer.canvas;self.assertTrue(canvas.fit)
+        self.assertAlmostEqual(canvas.effective_scale(),canvas.fit_scale(),places=6)
+        self.assertGreater(canvas.fit_scale(),0)
+        viewer.step(1);self.assertEqual(viewer.index,1);self.assertEqual(canvas.pixmap.width(),200)
+        viewer.step(1);self.assertEqual(viewer.index,0)
+        viewer.step(-1);self.assertEqual(viewer.index,1)
+        from PySide6.QtTest import QTest
+        QTest.keyClick(viewer,Qt.Key_Right);self.assertEqual(viewer.index,0)
+        QTest.keyClick(viewer,Qt.Key_1);self.assertFalse(canvas.fit);self.assertAlmostEqual(canvas.effective_scale(),1.0)
+        QTest.keyClick(viewer,Qt.Key_0);self.assertTrue(canvas.fit)
+        canvas.zoom_to(1.0);self.assertFalse(canvas.fit);self.assertAlmostEqual(canvas.effective_scale(),1.0)
+        canvas.zoom_to(99);self.assertAlmostEqual(canvas.effective_scale(),8.0)
+        canvas.zoom_to(.0001);self.assertAlmostEqual(canvas.effective_scale(),.05)
+        canvas.zoom_to(1.0);canvas.offset=QPointF(10000,10000);canvas.clamp()
+        size=canvas.image_size()
+        self.assertLessEqual(abs(canvas.offset.x()),max(0,(size.width()-canvas.width())/2)+.01)
+        self.assertLessEqual(abs(canvas.offset.y()),max(0,(size.height()-canvas.height())/2)+.01)
+        viewer.canvas.toggle_zoom();self.assertTrue(canvas.fit)
+        viewer.canvas.toggle_zoom();self.assertFalse(canvas.fit);self.assertAlmostEqual(canvas.effective_scale(),1.0)
+        viewer.close();viewer.deleteLater();self.app.processEvents()
+        missing=FullscreenImage([str(Path(self.temp.name)/'missing.png')],0,self.window)
+        missing.resize(600,400);missing.show();self.app.processEvents()
+        self.assertTrue(missing.canvas.pixmap.isNull())
+        missing.close();missing.deleteLater();self.app.processEvents()
+
+    def test_language_is_saved_and_applied_after_restart(self):
+        self.config.save(language='ru');self.window=Window(self.config,self.lib,services=False)
+        self.assertEqual(self.window.windowTitle(),'Снимки')
+        self.assertEqual(self.window.send.text(),'Отправить')
+        self.assertEqual(self.window.language.currentData(),'ru')
+        self.assertTrue(self.window.advanced_panel.isHidden())
+        self.window.toggle_advanced();self.assertFalse(self.window.advanced_panel.isHidden())
+        self.assertEqual(get_language(),'ru')
+        self.window.language.setCurrentIndex(self.window.language.findData('en'))
+        self.assertEqual(Config(self.config.root).get('language'),'en')
+        self.assertEqual(get_language(),'ru')
+        self.window.timer.stop();self.window.close();self.window.deleteLater();self.app.processEvents()
+        self.window=Window(self.config,self.lib,services=False)
+        self.assertEqual(self.window.windowTitle(),'Screenshots')
+        self.assertEqual(self.window.send.text(),'Send')
+        self.assertEqual(get_language(),'en')
+        self.assertEqual(tr('Отправить'),'Send')
+        self.assertEqual(trf('Ничего не совпало с «{query}».',query='abc'),'Nothing matches “abc”.')
+        self.assertEqual(trf('Выбрано: {count}',count=3),'Selected: 3')
+        self.assertEqual(trf('{count} снимков',count=2),'2 screenshots')

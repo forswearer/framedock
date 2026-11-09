@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=FrameDock
+Name[ru]=Снимки
+GenericName=Screenshot library
+GenericName[ru]=Библиотека снимков
+Comment=Screenshots, Discord delivery and local text search
+Comment[ru]=Снимки, отправка в Discord и локальный поиск по тексту
+Exec=/usr/bin/framedock
+Icon=io.framedock.App
+Terminal=false
+Categories=Graphics;
+Keywords=screenshot;capture;discord;headset;ocr;text;
+StartupNotify=false
+StartupWMClass=FrameDock

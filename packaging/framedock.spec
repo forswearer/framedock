@@ -1,0 +1,88 @@
+Name:           framedock
+Version:        2.11.0
+Release:        1%{?dist}
+Summary:        Local screenshot library with Discord delivery and OCR search
+License:        Proprietary
+BuildArch:      noarch
+Source0:        %{name}-%{version}.tar.gz
+Requires:       python3-pyside6
+Requires:       tesseract
+Requires:       tesseract-langpack-eng
+Requires:       tesseract-langpack-rus
+Recommends:     python3-dbus
+Recommends:     python3-evdev
+Recommends:     spectacle
+Recommends:     wireplumber
+Recommends:     pulseaudio-utils
+BuildRequires:  desktop-file-utils
+
+%description
+FrameDock is a local-first screenshot library for Fedora KDE. It keeps
+screenshots in SQLite, sends selected images to Discord, and recognizes text
+on screenshots locally with Tesseract so the gallery can be searched by words
+visible in the image.
+
+The interface is English by default, with Russian under Settings -> Advanced.
+The package includes automatic database backups, tags, duplicate detection,
+storage cleanup, a fullscreen viewer, and optional Logitech G435 controls.
+
+%prep
+%setup -q
+
+%build
+
+%check
+python3 -m py_compile framedock/*.py run.py
+desktop-file-validate packaging/io.framedock.App.desktop
+
+%install
+rm -rf %{buildroot}
+install -dm755 %{buildroot}%{_bindir}
+install -dm755 %{buildroot}%{_datadir}/framedock
+cp -a framedock run.py assets %{buildroot}%{_datadir}/framedock/
+find %{buildroot}%{_datadir}/framedock -type d -name __pycache__ -prune -exec rm -rf {} +
+install -Dpm755 packaging/framedock-launcher %{buildroot}%{_bindir}/framedock
+install -Dpm644 packaging/io.framedock.App.desktop %{buildroot}%{_datadir}/applications/io.framedock.App.desktop
+install -Dpm644 assets/framedock.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.framedock.App.svg
+install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/metainfo/io.framedock.App.metainfo.xml
+
+%files
+%{_bindir}/framedock
+%{_datadir}/framedock
+%{_datadir}/applications/io.framedock.App.desktop
+%{_datadir}/icons/hicolor/scalable/apps/io.framedock.App.svg
+%{_datadir}/metainfo/io.framedock.App.metainfo.xml
+%doc README.md VALIDATION.md PERFORMANCE.md
+
+%changelog
+* Sun Nov 09 2026 FrameDock <framedock@localhost> - 2.11.0-1
+- Fix pixelation and add an opaque redaction tool.
+- Add verified full snapshots (database + photos) and restore.
+- Preserve notes drafts, merge duplicate metadata and move duplicates to Trash.
+- Verify pre-upgrade backups before migration.
+
+* Sat Nov 07 2026 FrameDock <framedock@localhost> - 2.10.0-1
+- Keep the detail panel permanently visible so selecting photos never shifts the gallery.
+- Add checkbox selection mode and a bulk-actions panel.
+- Remove the rating control and collection selector from the inspector.
+- Improve notes with a counter, clear action and saved indicator.
+
+* Sat Nov 07 2026 FrameDock <framedock@localhost> - 2.9.1-1
+- Import Discord image embeds as well as attachments.
+- Move existing unsorted photos into a Local collection.
+- Add favorites, rating, notes and original-message links to the local inspector.
+
+* Sat Nov 07 2026 FrameDock <framedock@localhost> - 2.9.0-1
+- Import Discord category channels as local collections with their image attachments.
+- Make imports resumable and skip already downloaded attachments.
+- Use a browser user agent for Discord CDN downloads.
+
+* Sat Nov 07 2026 FrameDock <framedock@localhost> - 2.8.0-1
+- Add local collection tabs independent of Discord.
+- Add the built-in annotation and pixelation editor.
+- Add the Studio and Canvas themes, new app icon and Desktop/FrameDock shortcuts.
+- Reduce the thumbnail cache to 32 MiB.
+
+* Sat Nov 07 2026 FrameDock <framedock@localhost> - 2.7.0-1
+- Add local OCR text search with Tesseract and background indexing.
+- Add a noarch RPM package with desktop entry, icon and AppStream metadata.

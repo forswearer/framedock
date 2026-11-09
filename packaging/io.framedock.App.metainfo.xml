@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.framedock.App</id>
+  <name>FrameDock</name>
+  <summary>Local screenshot library with Discord delivery and text search</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>FrameDock keeps screenshots in a local SQLite library, sends selected images to Discord, and recognizes text on screenshots locally with Tesseract.</p>
+    <p>It includes tags, storage cleanup, automatic database backups, a fullscreen viewer, and optional Logitech G435 button controls.</p>
+  </description>
+  <launchable type="desktop-id">io.framedock.App.desktop</launchable>
+  <provides>
+    <binary>framedock</binary>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+  </categories>
+  <releases>
+    <release version="2.11.0" date="2026-11-09"/>
+  </releases>
+</component>

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.part
+.framedock-check/
+dist/
+packaging/.rpmbuild/
+.framedock-home/

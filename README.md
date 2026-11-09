@@ -1,0 +1,176 @@
+# FrameDock
+
+A local-first screenshot library for Fedora KDE, with optional Discord delivery, local OCR text search, and Logitech G435 button controls. Version 2.11.0.
+
+The interface is English by default. Russian is still available under **Settings → Advanced → Language**. Changing the language is saved immediately and applied after a restart.
+
+Source repository: <https://github.com/forswearer/framedock> (private).
+
+## Controls
+
+- **F10** captures the full screen into the capture folder.
+- **Shift+F10** captures a selected region; Esc cancels the selection.
+- **Ctrl+F10** captures a screenshot and opens it for review.
+- **Ctrl+Shift+F10** captures and sends to the quick channel when quick send is enabled.
+
+Select a screenshot, choose a channel in the inspector, and press **Send**. Ctrl / Shift select multiple screenshots. Titles and descriptions are saved automatically. Sending works without the Discord desktop client. Sent screenshots move to the archive and stay on disk.
+
+Clicking an already selected screenshot clears its selection; use the × button in the inspector to clear everything. Double-click opens the fullscreen viewer: arrow keys or the mouse wheel move through the current list and Esc closes it. In the viewer, Ctrl+wheel zooms at the cursor, dragging pans, and double-click or Space toggles between fit and 1:1. The toolbar offers Fit, 1:1, zoom out/in, Copy, and Open in an external viewer. Keys **0** and **1** select fit and original size. The same viewer is available from the context menu. Refreshing the library keeps the current scroll position. The mouse wheel scrolls smoothly in small steps.
+
+The sort button next to search switches between **Newest first** and **Oldest first**, and the choice is remembered. **By date** toggles the day grouping with Today and Yesterday headers; the choice is remembered too. Drag PNG, JPEG, or WebP files from the file manager onto the gallery to import them: files are copied into the capture folder and added to New, while invalid files are skipped and dropping the same file twice is a no-op. Original files are never moved or deleted.
+
+EXIF orientation is applied consistently to thumbnails, the viewer, copied images, and crops, so phone JPEGs open in the expected orientation. Crop and copy use the same oriented full-size image.
+
+**Collections** are local tabs, independent of Discord. The row under the title starts with **All photos** and **Unsorted**, followed by your own collections. Press **+** to create one with a name and color; click a tab to filter the gallery, or right-click it to rename or delete it. Deleting a collection keeps its screenshots and moves them to **Unsorted**. Select one or more screenshots and use **Move to collection** in the multi-selection panel or the context menu to file them. The colored strip on a card shows its collection even when all photos are visible.
+
+The pencil button opens the built-in **editor**. Rectangle, arrow, text, pixelation and an opaque **Redact** box work on a copy; the original file is never touched. Redact fully replaces the selected area with black, so it is the safe choice for tokens, names and private messages. **Save copy** adds the edited image to the same collection and keeps the original tags.
+
+Tags live in the inspector. Separate several tags with commas, press Enter or leave the field to save, and use the **Tags** menu next to search to filter the gallery by one tag. Tag names participate in search, are stored in SQLite, and disappear when the last screenshot using them is permanently removed. Selecting several screenshots opens the bulk panel instead: tags, favorites, collection and trash actions apply to the whole selection; the tag editor preserves tags you did not touch. The same menu has **Manage tags…**, which can rename a tag, merge it into an existing tag, or delete it from every screenshot.
+
+Search also looks at text visible inside screenshots. FrameDock recognizes it locally with Tesseract, in the background, and stores only the resulting text in SQLite; images are never uploaded anywhere. The first pass handles normal interface text, and a high-contrast fallback catches white text on gradients and photos. Low-confidence words are discarded. **Settings → Advanced** shows indexing progress, can turn recognition off, and offers **Reindex**; the selected text language defaults to English + Russian when both Tesseract language packs are installed. You can also run `python3 run.py --ocr` to index pending images from a terminal, or `--ocr-reindex` to rebuild the whole text index.
+
+The database icon opens **Storage and duplicates**. It reports the size of live screenshots, Trash, the thumbnail cache, the SQLite database, backups, and free disk space. Exact duplicates are grouped by file size and SHA-256 without decoding the images; select a group and choose **Show in gallery** to jump to those screenshots, or **Keep newest** to merge tags/favorites/notes into the newest copy and move the older files to Trash after confirmation. Nothing is permanently deleted until you empty Trash. The same dialog has **Full backup…** and **Restore…**. **Clear cache** removes thumbnails on demand; they are rebuilt automatically. The Trash filter adds a permanent-delete button and a context-menu action. Emptying Trash asks for confirmation, deletes the files from disk, and keeps any file that could not be removed in Trash for a retry.
+
+Keyboard shortcuts work from anywhere in the window:
+
+- **Ctrl+F** focuses search and selects the current query.
+- **Ctrl+R** refreshes the local library.
+- **Esc** clears the search, then the selection.
+- **Delete** moves the selected screenshots to Trash; inside Trash it permanently deletes them after confirmation.
+- **Enter** opens the selected screenshot in the fullscreen viewer.
+
+Empty lists explain the active filter (for example “Trash is empty”) and offer a relevant action. When a search has no matches, the empty state shows the query and a **Clear search** button. Small confirmations appear as animated toasts; failures use a red error toast. Window size and position are remembered between launches.
+
+The top ↻ button refreshes only the local library. The separate ↻ button next to the channel selector refreshes the Discord channel list. This means a missing or invalid token no longer opens Settings just because the library was refreshed. The channel list is also refreshed at startup.
+
+Left rail icons: gallery, headset, themes, settings, and restart. Closing the window keeps the app in the tray. Full exit is available from the tray menu. If no system tray is available, closing the window quits the app instead of leaving it unreachable. Restart waits for current work and for the G435 device to be released.
+
+A network badge next to the gallery title shows Discord state: not connected, connecting, sending, connected, or a connection error.
+
+## Themes
+
+The palette icon opens the themes. **Studio** is the new default: warm charcoal, cream text and an amber accent. **Canvas** is its light counterpart with a deep teal accent.
+
+| Theme | Palette |
+|---|---|
+| Studio | Warm charcoal, amber accent; default |
+| Canvas | Warm paper, teal accent |
+| Midnight | Dark, violet accent |
+| Mocha | Brown, warm beige accent |
+| Lagoon | Sea, teal |
+| Abyss | Deep blue |
+| Graphite | Contrasting black, white accent |
+| Sakura | Dark pink |
+| Moss | Green |
+| Porcelain | Light, lavender accent |
+| Sand | Light warm |
+
+Themes apply immediately and are saved. A custom accent color is available. Decorative effects are static; the background is not continuously animated. The window, tray and desktop use the new layered-photo icon.
+
+## Settings
+
+Discord settings live in the main Settings page inside a collapsible block. The block contains the bot token, category ID, hub channel, and quick send. The token is stored separately from source files with mode `0600`.
+
+**Import from Discord.** The **Import channels** button in that block downloads every image attachment **and image embed** from all channels in the selected category. Each channel becomes a local collection, the original message timestamp is kept, the original Discord message link is stored, and files are stored under `~/Pictures/FrameDock/Discord/<channel>/`. Re-running the import skips images that were already imported, so it is safe to resume and picks up new posts. Text messages, forums and threads are not imported. The same operation is available as `python3 run.py --discord-import`.
+
+Imported and local photos are fully local: the inspector shows source, date, collection, a favorite star, notes, tags, copy-text and an **Open in Discord** link. Discord send controls appear only for inbox or failed items, so an archived photo from a game collection is not presented as something to send again. Notes have a character counter, a clear button and a **Saved** indicator, and they participate in search.
+
+The right-hand panel is permanent, so selecting a photo never resizes or shifts the gallery. The check button turns on selection mode: click cards to add or remove ticks, then use the bulk actions in the panel (favorite, tags, move to collection, trash, select all, clear). Ctrl/Shift multi-selection still works without selection mode.
+
+Older unsorted photos are moved into a **Local** collection, leaving **Unsorted** only for new captures that have not been filed yet. The **Favorites** filter shows starred photos across all collections.
+
+Required Discord permissions: View Channel, Send Messages, Attach Files, and Embed Links. The hub and delivery checks also need Read Message History; reading attachments from other users needs Message Content Intent.
+
+The channel list includes regular text and announcement channels in the selected category. Forums and threads are not selectable yet. On first enable, the hub checks the last 100 messages and then follows new messages. Old slash commands are not served; sorting moved into the gallery. Telegram is not implemented.
+
+The default folder is `~/Pictures/FrameDock`; existing paths are kept for compatibility. Settings, the database, automatic backups, and the thumbnail cache live in `~/.local/share/framedock`. Captions, tags, collections, queue state, and statuses are stored in SQLite. After an ambiguous upload interruption, the app verifies delivery before retrying. Trash is logical until you empty it; cropping or editing creates a separate copy.
+
+**Settings → Application → Desktop folder** creates `~/Desktop/FrameDock` with `Photos` and `Backups` shortcuts and a launcher. The same action is available as `python3 run.py --desktop-folder`; existing folders and files are left alone.
+
+On startup FrameDock creates at most one **database** backup per day in `~/.local/share/framedock/backups` and keeps the seven newest copies. These copies contain metadata, not photo bytes. A verified **full snapshot** includes the database, original images and a SHA-256 manifest; create one from **Storage and duplicates → Full backup…** or `python3 run.py --snapshot PATH`. Restore it into a new empty directory with **Restore…** or `python3 run.py --restore ARCHIVE DESTINATION`. A pre-upgrade database backup is verified before any schema migration; if it fails, the app refuses to start unless `FRAMEDOCK_ALLOW_UNSAFE_MIGRATION=1` is set explicitly.
+
+Thumbnails live in `~/.local/share/framedock/cache/thumbnails`; the in-memory cache is limited to 32 MiB. The cache is versioned by tile size and screen scale, so changing either regenerates it automatically. Use **Clear cache** in the storage dialog, or delete that directory while the app is closed, to rebuild thumbnails from originals.
+
+## Performance
+
+- Thumbnails are generated on a small worker pool sized from the CPU count and stored at the largest card size at the current screen scale (`devicePixelRatio`). HiDPI stays sharp without decoding originals on every paint.
+- Cached card pixmaps are scaled once per card size with rounded corners baked in; scrolling reuses them instead of re-clipping and re-scaling every frame.
+- The in-memory pixmap cache is 32 MiB, and each file stat is memoized for two seconds, so a repaint is a cache lookup rather than a syscall.
+- Card painting reuses fonts, pens, brushes and tinted colors prepared when the theme changes.
+- The viewer caches its scaled pixmap per image and physical size, so panning stays smooth and HiDPI output stays sharp. Zoom is clamped to 5–800%, and panning is bounded to the image edges.
+- The on-disk thumbnail cache is versioned by size and scale; stale files are removed atomically on upgrade.
+
+Measured on a 272-image library at 1360×880 with date grouping (267 cards and 121 day headers): hot repaint is **2.5 ms** median (p90 2.9 ms) and continuous scrolling **4.3 ms** median (p90 5.5 ms) at scale 1; at scale 2 the figures are 9.8 ms (p90 12.0 ms) and 8.2 ms (p90 10.2 ms). Run-to-run variation is about 0.3–2 ms. The grouped first frame appears in about 127 ms at scale 1 and 145 ms at scale 2; visible thumbnails settle in under 250 ms. A separate 1000-image library (1180 grid items) opens its first frame in 182 / 209 ms, repaints at 2.6 / 5.3 ms and scrolls at 6.6 / 9.6 ms medians. A full 267-row refresh with tag data takes 11–15 ms. Hashing the 45.5 MB library for storage duplicates takes about 5 ms on a warm cache, and the storage summary takes about 3 ms. Text recognition takes about **250 ms per screenshot** on the benchmark set and runs in small background batches; searching 1000 OCR rows takes 9–10 ms, or about 2 ms when only a few rows match. Daily database backup takes about 0.7 ms. The in-memory thumbnail cache is 32 MiB, and RSS after browsing the 1000-image library is 163 / 272 MiB at scale 1 / 2.
+
+## Reliability and security
+
+- FrameDock runs as your desktop user and never opens an inbound network port. The running-instance socket is a user-only local socket; the only outbound traffic is the Discord REST/CDN request you explicitly trigger.
+- The data directory is mode `0700`; the SQLite database, settings, Discord token and backups are mode `0600`. New files inherit `umask 077`, so thumbnails and edited copies are private too.
+- The Discord token lives in a separate `0600` file, never in settings, and is never printed by diagnostics.
+- Discord imports accept only HTTPS URLs from `cdn.discordapp.com` and `media.discordapp.net`, enforce a 100 MB limit, and validate every file with the Qt image decoder before adding it.
+- A database backup is made before each version upgrade (the three newest `pre-*` copies are kept) in addition to the daily `library-*.sqlite3` backup. `--diagnostics` runs `PRAGMA quick_check`.
+- This is local access control, not encryption: anyone who can log in as your user can read the files. Use full-disk encryption or an encrypted home directory for at-rest protection; the app never uploads photos except to a Discord channel you explicitly choose.
+- A malformed `settings.json` no longer blocks startup. The damaged file is copied to `settings.corrupt-YYYYMMDD-HHMMSS.json` and defaults are restored.
+- One automatic SQLite backup is created per day; the seven newest are kept. `--diagnostics` also runs `PRAGMA quick_check` and reports the backup count and size.
+- Permanent deletion, Trash cleanup, and duplicate removal share one path: a file that cannot be deleted keeps its database row so nothing is lost silently.
+- Settings values are validated and coerced on load: wrong types, invalid channel IDs, out-of-range numbers, and unknown languages fall back safely.
+- Settings and token writes are atomic and private (`0600`).
+- Search is case-insensitive for Unicode text, including Cyrillic.
+- Text recognition is local: only recognized strings are stored in SQLite, and a failed reindex keeps the previous searchable text.
+- FrameDock hides itself before every capture, even when it is visible but not focused.
+- If Discord is unavailable, the gallery still works locally.
+
+## G435
+
+Supported USB receiver: Logitech G435 (`046d:0acb`). Access is granted by a udev rule for this device only. The app runs without root. System access setup is available in the headset section and uses `pkexec`.
+
+A single press changes volume after the double-press interval. A double press runs the selected action without changing volume; holding changes volume. Media players are controlled through MPRIS. Volume applies to the current system output, capped at 100%. Bluetooth and battery status are not implemented yet.
+
+## Running and development
+
+The app appears in the KDE menu as **FrameDock** / **Снимки** and starts at login. Internal paths and the `framedock` launcher are preserved for upgrading existing installations.
+
+```bash
+python3 run.py                 # open
+python3 run.py --background    # start in the tray
+python3 run.py --refresh       # refresh the running instance
+python3 run.py --restart       # restart
+python3 run.py --quit          # quit
+python3 run.py --ocr           # index text in pending screenshots and exit
+python3 run.py --ocr-reindex   # rebuild the screenshot text index and exit
+python3 run.py --discord-import # import images from the selected Discord category
+python3 run.py --snapshot PATH # full verified backup: database + photos
+python3 run.py --restore ZIP DEST # restore a full snapshot into a new directory
+python3 run.py --install       # install or update for the current user
+python3 run.py --desktop-folder # create Desktop/FrameDock shortcuts
+python3 run.py --diagnostics   # print local diagnostics
+python3 run.py --version       # print version
+```
+
+Fedora dependencies: `python3-pyside6`, `python3-dbus`, `python3-evdev`, `spectacle`, `pulseaudio-utils`, `wireplumber`, `tesseract`, `tesseract-langpack-eng`, `tesseract-langpack-rus`.
+
+```bash
+./check.sh                       # compile, run every test, validate the desktop entry
+PYTHONPATH=. python3 -m unittest discover -s tests -v
+FRAMEDOCK_HOME=/tmp/screenshot-preview python3 run.py --render /tmp/gallery.png
+FRAMEDOCK_HOME=/tmp/screenshot-preview python3 run.py --page themes --render /tmp/themes.png
+```
+
+### RPM package
+
+The repository can build a self-contained noarch RPM without root:
+
+```bash
+./packaging/build-rpm.sh
+sudo dnf install dist/framedock-2.11.0-1.fc44.noarch.rpm
+```
+
+The package installs `/usr/bin/framedock`, the application under `/usr/share/framedock`, a desktop entry, an icon and AppStream metadata. It requires `python3-pyside6`, `tesseract`, and the English and Russian Tesseract language packs; KDE, Spectacle, MPRIS and G435 support are recommended. The RPM and the per-user installation share the same `~/.local/share/framedock` data directory, so settings, the library and backups carry over. Build artifacts are written to `dist/`.
+
+Importing an old Discord folder copies files and keeps the originals. Re-importing does not create duplicates. The last import folder is remembered. The installer removes stale Python/assets from older versions while leaving unrelated user files alone.
+
+## Русский
+
+Интерфейс по умолчанию английский. Русский язык включается в **Настройки → Дополнительно → Язык**; после смены нужно перезапустить приложение. Новая тема по умолчанию — **Студия**: тёплый графит, кремовый текст и янтарный акцент; светлый вариант — **Холст**. Верхняя кнопка ↻ обновляет только библиотеку, отдельная кнопка рядом с каналом — список каналов Discord. Поиск работает без учёта регистра, включая кириллицу и теги. Поиск также ищет по тексту, распознанному на снимках локально через Tesseract; индексация идёт в фоне, прогресс и переиндексация — в **Настройки → Дополнительно**, а `--ocr` индексирует очередь из терминала. Коллекции — это локальные вкладки, независимые от Discord: **Все фото**, **Без коллекции** и свои коллекции с названием и цветом. Кнопка **+** создаёт коллекцию, правый клик переименовывает или удаляет её; при удалении снимки остаются в «Без коллекции». Выбранные снимки добавляются в коллекцию через пункт **В коллекцию** в панели группового выбора или контекстном меню. Правая панель теперь постоянная и не меняет ширину галереи; кнопка с галочкой включает режим выбора, в котором карточки отмечаются кликом, а в панели доступны избранное, теги, перенос в коллекцию и корзина. В **Настройки → Discord → Импортировать каналы** можно перенести все изображения из выбранной категории, включая вложения и image-embeds: каждый канал станет локальной коллекцией, дата и ссылка на сообщение берутся из Discord, повторный импорт пропускает уже скачанное и забирает новые посты. То же самое делает `python3 run.py --discord-import`. Старые снимки без коллекции собраны в **Local**, поэтому **Unsorted** остаётся только для новых неразобранных снимков. В инспекторе локального снимка видны источник, дата, коллекция, звезда избранного, заметки, теги, копирование текста и ссылка **Открыть в Discord**; у заметок есть счётчик, очистка и индикатор «Сохранено», они участвуют в поиске. Кнопки отправки в Discord показываются только для новых или неудачных отправок. Фильтр **Избранное** показывает отмеченные снимки из всех коллекций. Кнопка с карандашом открывает редактор: прямоугольник, стрелка, текст, пикселизация и непрозрачное **скрытие**; сохраняется отдельная копия, оригинал не меняется. Для паролей и токенов используй именно непрозрачное скрытие. В **Настройки → Приложение → Папка на рабочем столе** создаётся `~/Desktop/FrameDock` со ссылками на снимки и резервные копии. Теги вводятся в инспекторе через запятую, кнопка **Теги** рядом с поиском фильтрует галерею по одному тегу. При выборе нескольких снимков поле тегов открывает массовый редактор: отмеченные теги применяются ко всем, снятые удаляются. В меню **Теги** есть **Управление тегами…** — переименование, объединение с существующим тегом и удаление со всех снимков. Кнопка с базой данных открывает **Хранилище и дубликаты**: размер снимков, корзины, кэша миниатюр, базы данных и резервных копий, свободное место и точные совпадения по SHA-256. Там же можно очистить кэш, создать **полный бэкап** (база + фотографии + SHA-256 manifest) и восстановить его в новую папку. «Оставить новый» объединяет теги, избранное и заметки в новый снимок, а старые файлы отправляет в корзину — окончательное удаление только после очистки корзины. В корзине кнопка с урной и пункт контекстного меню удаляют снимки с диска навсегда после подтверждения; файл, который не удалось удалить, остаётся в корзине для повтора. При запуске создаётся не больше одной резервной копии **базы** в день; хранятся семь последних копий в `~/.local/share/framedock/backups`. Это только метаданные. Полный снимок с фотографиями: `python3 run.py --snapshot PATH`, восстановление: `python3 run.py --restore ZIP DEST` или кнопки в «Хранилище и дубликаты». Перед обновлением бэкап базы проверяется; при ошибке приложение не запускается без явного `FRAMEDOCK_ALLOW_UNSAFE_MIGRATION=1`. Повреждённый `settings.json` резервируется рядом с исходным, приложение запускается с безопасными настройками. Горячие клавиши: **Ctrl+F** — поиск, **Ctrl+R** — обновить библиотеку, **Esc** — очистить поиск или выделение, **Delete** — в корзину, **Enter** — открыть снимок. В просмотрщике стрелки и колесо листают снимки, **Ctrl+колесо** масштабирует у курсора, перетаскивание панорамирует, **0** вписывает изображение, **1** показывает оригинальный размер, **Esc** закрывает. Кнопка сортировки переключает «Сначала новые» / «Сначала старые», кнопка «По датам» включает и выключает группировку по дням; оба выбора запоминаются. Ориентация EXIF учитывается в миниатюрах, просмотрщике, копировании и обрезке. Файлы PNG, JPEG и WebP можно перетащить в галерею: они копируются в папку снимков, повторный импорт пропускается. Пустые списки объясняют активный фильтр и предлагают действие. Размер и положение окна запоминаются. Диагностика: `python3 run.py --diagnostics`. RPM-пакет собирается командой `./packaging/build-rpm.sh` и устанавливается через `sudo dnf install dist/framedock-2.11.0-1.fc44.noarch.rpm`; он требует `tesseract` и языковые пакеты `eng`/`rus` и использует тот же каталог данных. Безопасность: каталог данных `0700`, база, настройки, токен и бэкапы `0600`, новые файлы создаются с `umask 077`; входящих сетевых портов нет, импорт идёт только с HTTPS-хостов Discord CDN, перед обновлением создаётся отдельная резервная копия `pre-*`. Это локальный контроль доступа, а не шифрование: для защиты от посторонних на уровне диска используй шифрование домашнего каталога.
+
+Interfaces used: [Spectacle](https://docs.kde.org/trunk_kf6/en/spectacle/spectacle/starting.html), [KGlobalAccel](https://api.kde.org/kglobalaccel.html), [Discord API](https://github.com/discord/discord-api-docs/blob/main/developers/resources/message.mdx).
