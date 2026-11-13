@@ -1,11 +1,11 @@
-# Validation — FrameDock 2.12.0
+# Validation — FrameDock 2.13.0
 
 Environment: Fedora 44 KDE session, Python 3.14, Qt/PySide6 6.11.2, Tesseract 5.5.4.
 
 ## Automated checks
 
-- **91/91 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
-- The suite covers SQLite storage and migrations, queue recovery, Discord transport and retry classification, import deduplication, tags and collections, OCR indexing/search, notes and UI behavior, favorites, selection mode, the editor, duplicate cleanup, database backups and full snapshot/restore. The notes suite covers JSON persistence, permissions, corrupt-file recovery, search, folders, tags, pinning, checklists, canvas zoom and the app lock.
+- **92/92 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
+- The suite covers SQLite storage and migrations, queue recovery, Discord transport and retry classification, import deduplication, tags and collections, OCR indexing/search, notes and UI behavior, favorites, selection mode, the editor, duplicate cleanup, database backups and full snapshot/restore. The notes suite covers JSON persistence, permissions, corrupt-file recovery, search, tags, pinning, the card grid, the editor, checklists, canvas zoom and the app lock.
 - `./check.sh` runs `py_compile`, the full suite against a private temporary home, shell syntax checks and desktop-entry validation.
 
 ## Functional checks
@@ -19,7 +19,7 @@ Environment: Fedora 44 KDE session, Python 3.14, Qt/PySide6 6.11.2, Tesseract 5.
 - **Duplicate cleanup:** metadata is merged into the kept image and older files move to Trash instead of being deleted immediately.
 - **Backups:** daily database backups, verified pre-upgrade backups and full snapshots containing SQLite, original files and a SHA-256 manifest.
 - **Restore:** a full snapshot was restored into a clean directory with matching file count, collections and OCR text; `notes.json` is included and verified.
-- **Notes:** rich text, checklists, tables, code blocks, folders, tags, pinning, full-text search and the infinite canvas were exercised offscreen; autosave, lock/unlock and reopen persistence pass.
+- **Notes:** the folder-free card grid, one-click editor, rich text, checklists, tables, code blocks, tags, pinning, full-text search and the infinite canvas were exercised offscreen; autosave, lock/unlock and reopen persistence pass.
 - **Security:** data root `0700`; database, settings, token and backups `0600`; cache directories `0700`; local-only IPC socket; Discord CDN allow-list and redirect validation.
 
 ## Performance
@@ -28,11 +28,11 @@ The current gallery, notes and OCR measurements are recorded in `PERFORMANCE.md`
 
 ## Release install
 
-- Source directory and installed application are the same tree; the running application reports **2.12.0**.
-- `python3 run.py --version` and `--diagnostics` report 2.12.0; `--refresh` reaches the live local socket.
+- Source directory and installed application are the same tree; the running application reports **2.13.0**.
+- `python3 run.py --version` and `--diagnostics` report 2.13.0; `--refresh` reaches the live local socket.
 - `PRAGMA quick_check` returns `ok`.
 - A verified full snapshot is stored at `~/Desktop/FrameDock/Backups/full-2026-11-13.zip`: 752 files, 1.08 GB, no missing files, plus `notes.json`. Restore was tested into a clean directory with 752 files, 20 collections, 747 OCR text rows and matching notes.
-- RPM: `dist/framedock-2.12.0-1.fc44.noarch.rpm`.
+- RPM: `dist/framedock-2.13.0-1.fc44.noarch.rpm`.
 
 ## Known limitations
 

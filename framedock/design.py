@@ -58,6 +58,16 @@ PATHS={
  'pen':'<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 5l3 3"/>',
  'eraser':'<path d="M4 16l8-8 5 5-5 5H7z"/><path d="M9 21h11"/>',
  'hand':'<path d="M8 12V6a2 2 0 014 0v5-7a2 2 0 014 0v7-5a2 2 0 014 0v9a6 6 0 01-6 6h-2a6 6 0 01-6-6v-4a2 2 0 014 0z"/>',
+ 'bold':'<path d="M7 4h6a4 4 0 010 8H7zM7 12h7a4 4 0 010 8H7z"/>',
+ 'italic':'<path d="M10 4h8M6 20h8M14 4L10 20"/>',
+ 'underline':'<path d="M7 4v7a5 5 0 0010 0V4M5 20h14"/>',
+ 'strike':'<path d="M5 12h14M8 7a4 4 0 018 0M8 17a4 4 0 008 0"/>',
+ 'list':'<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+ 'checklist':'<path d="M4 6l2 2 3-3M4 13l2 2 3-3M4 20l2 2 3-3M12 7h8M12 14h8M12 21h8"/>',
+ 'code':'<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14"/>',
+ 'table':'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M9 10v9M15 10v9"/>',
+ 'heading':'<path d="M6 4v16M18 4v16M6 12h12"/>',
+ 'numbered':'<path d="M10 6h10M10 12h10M10 18h10M4 4h1v4M3 8h3M3 16h2l-2 2h2"/>',
  'external':'<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4"/>',
 }
 

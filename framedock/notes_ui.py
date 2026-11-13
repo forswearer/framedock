@@ -1,20 +1,20 @@
-"""Notes UI: rich text, folders/tags, infinite canvas and quick lock."""
+"""Notes UI: a card-based home screen and a clean full-page editor."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QDateTime, QLocale, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen,
                            QTextBlockFormat, QTextCharFormat, QTextCursor,
                            QTextListFormat)
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QSplitter, QStyle, QStyledItemDelegate, QTabWidget, QTextEdit, QToolButton,
-    QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox,
+    QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate,
+    QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
 from .design import dot_icon, glyph
-from .i18n import tr, trf
+from .i18n import get_language, tr, trf
 from .notes import NotesError, NotesStore
 
-CANVAS_COLORS = ['#e8b06a', '#5fd0c0', '#8ab4f8', '#f08a8a', '#f4f1ea']
+CANVAS_COLORS = ['#e8b06a', '#5fd0c0', '#8ab4f8', '#f08a8a', '#a78bfa']
 
 
 def _label(text, style=''):
@@ -22,6 +22,7 @@ def _label(text, style=''):
     if style: widget.setObjectName(style)
     widget.setWordWrap(True)
     return widget
+
 
 def _button(text, callback, primary=False):
     widget = QPushButton(text)
@@ -32,11 +33,30 @@ def _button(text, callback, primary=False):
     return widget
 
 
-def _tool(text, tip, callback, checkable=False, icon=None):
+def _mode_button(text, tip, icon, callback):
     widget = QToolButton()
-    widget.setObjectName('noteTool')
+    widget.setObjectName('noteMode')
+    widget.setText(text)
+    widget.setProperty('glyph', icon)
+    widget.setIcon(glyph(icon, '#8f95a5', 15))
+    widget.setIconSize(QSize(15, 15))
+    widget.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    widget.setToolTip(tip)
+    widget.setAccessibleName(tip)
+    widget.setCheckable(True)
+    widget.setMinimumWidth(88)
+    widget.setFixedHeight(30)
+    widget.setCursor(Qt.PointingHandCursor)
+    widget.clicked.connect(callback)
+    return widget
+
+
+def _tool(text, tip, callback, checkable=False, icon=None, object_name='noteTool'):
+    widget = QToolButton()
+    widget.setObjectName(object_name)
     if icon:
-        widget.setIcon(glyph(icon, '#a4a9bd', 17))
+        widget.setProperty('glyph', icon)
+        widget.setIcon(glyph(icon, '#8f95a5', 17))
         widget.setIconSize(QSize(17, 17))
     else:
         widget.setText(text)
@@ -49,60 +69,117 @@ def _tool(text, tip, callback, checkable=False, icon=None):
     return widget
 
 
-class NoteItemDelegate(QStyledItemDelegate):
-    """Two-line note card: bold title plus a muted preview snippet."""
+def _date_label(stamp):
+    locale = QLocale(QLocale.Russian if get_language() == 'ru' else QLocale.English)
+    moment = QDateTime.fromSecsSinceEpoch(int(stamp or 0))
+    pattern = 'd MMM' if moment.date().year() == QDate.currentDate().year() else 'd MMM yyyy'
+    return locale.toString(moment, pattern)
+
+
+def _wrap_lines(text, metrics, width, limit):
+    lines = []
+    current = ''
+    for word in str(text or '').split():
+        candidate = (current + ' ' + word).strip()
+        if metrics.horizontalAdvance(candidate) <= width:
+            current = candidate
+        else:
+            if current: lines.append(current)
+            current = word
+            if len(lines) >= limit: return lines[:limit]
+    if current and len(lines) < limit:
+        lines.append(current)
+    return lines
+
+
+class NoteCardDelegate(QStyledItemDelegate):
+    """A rounded note card with a bold title, preview, date and tag chips."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.text_color = QColor('#e6e3dc')
-        self.muted = QColor('#9aa0b0')
-        self.accent = QColor('#e8b06a')
-        self.soft = QColor(232, 176, 106, 40)
+        self.colors = {
+            'card': '#262b38', 'line': '#3a4152', 'text': '#ece9e2', 'muted': '#9aa0b0',
+            'accent': '#e8b06a', 'soft': 'rgba(232,176,106,38)',
+        }
 
     def set_colors(self, colors):
-        self.text_color = QColor(colors['text'])
-        self.muted = QColor(colors['muted'])
-        self.accent = QColor(colors['accent'])
-        self.soft = QColor(colors['accent'])
-        self.soft.setAlpha(38)
+        self.colors = dict(colors)
         self.parent().viewport().update()
 
     def sizeHint(self, option, index):
-        return QSize(200, 58)
+        return QSize(252, 188)
 
     def paint(self, painter, option, index):
+        colors = self.colors
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = option.rect.adjusted(2, 2, -2, -2)
+        rect = option.rect.adjusted(4, 4, -4, -4)
         selected = bool(option.state & QStyle.State_Selected)
         hovered = bool(option.state & QStyle.State_MouseOver)
-        if selected or hovered:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(self.soft if selected else QColor(255, 255, 255, 14))
-            painter.drawRoundedRect(rect, 9, 9)
-        title = str(index.data(Qt.DisplayRole) or '')
-        snippet = str(index.data(Qt.UserRole + 2) or '')
+        background = QColor(colors['card'])
+        if hovered: background = background.lighter(108)
+        border = QColor(colors['accent']) if selected else QColor(colors['line'])
+        painter.setPen(QPen(border, 1.5 if selected else 1))
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect, 14, 14)
+
         pinned = bool(index.data(Qt.UserRole + 3))
-        left = rect.left() + 10
-        width = rect.width() - 20
-        font = QFont(option.font); font.setPixelSize(13); font.setBold(True)
-        painter.setFont(font); painter.setPen(self.accent if selected else self.text_color)
-        prefix = '● ' if pinned else ''
-        title = painter.fontMetrics().elidedText(prefix + (title or tr('Без названия')), Qt.ElideRight, width)
-        painter.drawText(QRectF(left, rect.top() + 7, width, 20), Qt.AlignLeft | Qt.AlignVCenter, title)
-        font.setBold(False); font.setPixelSize(11)
-        painter.setFont(font); painter.setPen(self.muted)
-        snippet = snippet.replace('\n', ' ')
-        snippet = painter.fontMetrics().elidedText(snippet or tr('Пустая заметка'), Qt.ElideRight, width)
-        painter.drawText(QRectF(left, rect.top() + 29, width, 18), Qt.AlignLeft | Qt.AlignVCenter, snippet)
+        if pinned:
+            painter.setPen(Qt.NoPen); painter.setBrush(QColor(colors['accent']))
+            painter.drawEllipse(QPointF(rect.right() - 17, rect.top() + 18), 4, 4)
+
+        left = rect.left() + 16
+        width = rect.width() - 32
+        title = str(index.data(Qt.DisplayRole) or tr('Без названия'))
+        font = QFont(option.font); font.setPixelSize(15); font.setBold(True)
+        painter.setFont(font); painter.setPen(QColor(colors['text']))
+        title = painter.fontMetrics().elidedText(title, Qt.ElideRight, width - 18)
+        painter.drawText(QRectF(left, rect.top() + 13, width - 18, 22),
+                         Qt.AlignLeft | Qt.AlignVCenter, title)
+
+        snippet = str(index.data(Qt.UserRole + 2) or '')
+        drawing = int(index.data(Qt.UserRole + 6) or 0)
+        if not snippet and drawing:
+            snippet = tr('Рисунок')
+        font.setBold(False); font.setPixelSize(12)
+        painter.setFont(font); painter.setPen(QColor(colors['muted']))
+        metrics = painter.fontMetrics()
+        y = rect.top() + 43
+        for line in _wrap_lines(snippet or tr('Пустая заметка'), metrics, width, 3):
+            painter.drawText(QRectF(left, y, width, 17), Qt.AlignLeft | Qt.AlignVCenter, line)
+            y += 17
+
+        footer_y = rect.bottom() - 25
+        font.setPixelSize(10); painter.setFont(font)
+        painter.setPen(QColor(colors['muted']))
+        footer_metrics = painter.fontMetrics()
+        date = _date_label(index.data(Qt.UserRole + 5))
+        painter.drawText(QRectF(left, footer_y, width, 18), Qt.AlignLeft | Qt.AlignVCenter, date)
+        if drawing:
+            painter.setPen(QColor(colors['accent']))
+            painter.drawText(QRectF(left + footer_metrics.horizontalAdvance(date) + 8, footer_y, 20, 18),
+                             Qt.AlignLeft | Qt.AlignVCenter, '✎')
+
+        tags = list(index.data(Qt.UserRole + 4) or [])
+        x = rect.right() - 16
+        for tag in reversed(tags[:2]):
+            text = '#' + str(tag)
+            chip_width = footer_metrics.horizontalAdvance(text) + 15
+            chip = QRectF(x - chip_width, footer_y - 1, chip_width, 19)
+            painter.setPen(Qt.NoPen); painter.setBrush(QColor(colors['accent']))
+            painter.setOpacity(.16); painter.drawRoundedRect(chip, 9, 9); painter.setOpacity(1)
+            painter.setPen(QColor(colors['accent']))
+            painter.drawText(chip, Qt.AlignCenter, text)
+            x -= chip_width + 5
         painter.restore()
 
 
 class NotesTextEdit(QTextEdit):
-    """QTextEdit with simple, clickable checklist markers."""
+    """QTextEdit with clickable checklist markers and a quiet placeholder."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName('noteBody')
         self.setAcceptRichText(True)
         self.setPlaceholderText(tr('Начни писать…'))
         self.setFont(QFont('Inter', 13))
@@ -137,7 +214,7 @@ class NotesTextEdit(QTextEdit):
 
 
 class InfiniteCanvas(QWidget):
-    """Vector canvas with unlimited pan/zoom; strokes are stored in world coordinates."""
+    """Vector canvas with unlimited pan/zoom; strokes use world coordinates."""
 
     changed = Signal()
     zoom_changed = Signal(float)
@@ -371,8 +448,7 @@ class InfiniteCanvas(QWidget):
                               for i in range(4))
             else:
                 rect = self._world_rect(stroke)
-                margin = threshold
-                hit = rect.adjusted(-margin, -margin, margin, margin).contains(point)
+                hit = rect.adjusted(-threshold, -threshold, threshold, threshold).contains(point)
             if hit:
                 del self.strokes[index]; self.changed.emit(); self.update(); return
 
@@ -393,9 +469,9 @@ class NotesPage(QWidget):
         self.config = config
         self.store = NotesStore(config.root)
         self.current_note_id = None
-        self.current_folder = None
-        self.current_tag = None
+        self.current_filter = None
         self._loading = False
+        self._empty_mode = 'new'
         self._autosave = QTimer(self)
         self._autosave.setSingleShot(True)
         self._autosave.timeout.connect(self.save_note)
@@ -403,154 +479,326 @@ class NotesPage(QWidget):
         self.refresh_filters()
         self.refresh_notes()
         if self.store.recovered:
-            self.status.setText(tr('Повреждённый файл заметок сохранён; создан новый.'))
+            self.editor_status.setText(tr('Повреждённый файл заметок сохранён; создан новый.'))
 
     # ---------- construction ----------
     def _build(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 10, 0, 0)
-        outer.setSpacing(14)
-        header = QHBoxLayout()
-        header.addWidget(_label(tr('Заметки'),'title'))
-        self.status = QLabel('')
-        self.status.setObjectName('sectionhint')
-        header.addWidget(self.status, 0, Qt.AlignVCenter)
-        header.addStretch()
-        self.new_note_button = _button(tr('Новая заметка'), self.new_note, True)
-        self.new_folder_button = _button(tr('Новая папка'), self.new_folder)
-        self.lock_button = _button(tr('Заблокировать'), self.lock_requested.emit)
-        header.addWidget(self.new_folder_button); header.addWidget(self.new_note_button); header.addWidget(self.lock_button)
-        outer.addLayout(header)
-        self.workspace_page = self._make_workspace()
-        outer.addWidget(self.workspace_page, 1)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.root_stack = QStackedWidget()
+        outer.addWidget(self.root_stack)
+        self.home = self._make_home()
+        self.editor = self._make_editor()
+        self.root_stack.addWidget(self.home)
+        self.root_stack.addWidget(self.editor)
+        self.root_stack.setCurrentWidget(self.home)
 
-    def _make_workspace(self):
-        page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(0)
-        splitter = QSplitter(Qt.Horizontal); layout.addWidget(splitter)
-        sidebar = QWidget(); side = QVBoxLayout(sidebar); side.setContentsMargins(0, 0, 10, 0); side.setSpacing(8)
-        self.search = QLineEdit(); self.search.setPlaceholderText(tr('Поиск по заметкам')); self.search.setClearButtonEnabled(True); self.search.textChanged.connect(self.refresh_notes); side.addWidget(self.search)
-        side.addWidget(_label(tr('Папки'),'muted'))
-        self.folders = QListWidget(); self.folders.setMinimumWidth(155); self.folders.currentItemChanged.connect(self.filters_changed); self.folders.setContextMenuPolicy(Qt.CustomContextMenu); self.folders.customContextMenuRequested.connect(self.folder_menu); side.addWidget(self.folders, 1)
-        side.addWidget(_label(tr('Теги'),'muted'))
-        self.tags = QListWidget(); self.tags.setMaximumHeight(170); self.tags.currentItemChanged.connect(self.filters_changed); side.addWidget(self.tags, 1)
-        splitter.addWidget(sidebar)
-        middle = QWidget(); mid = QVBoxLayout(middle); mid.setContentsMargins(0, 0, 10, 0); mid.setSpacing(8)
-        self.notes = QListWidget(); self.notes.currentItemChanged.connect(self.note_selected); self.notes.setMinimumWidth(210); self.notes.setMouseTracking(True); self.notes_delegate = NoteItemDelegate(self.notes); self.notes.setItemDelegate(self.notes_delegate); mid.addWidget(self.notes, 1)
-        splitter.addWidget(middle)
-        editor = QWidget(); edit = QVBoxLayout(editor); edit.setContentsMargins(0, 0, 0, 0); edit.setSpacing(8)
-        self.title_edit = QLineEdit(); self.title_edit.setPlaceholderText(tr('Заголовок')); self.title_edit.textChanged.connect(self.schedule_save); edit.addWidget(self.title_edit)
-        meta = QHBoxLayout(); meta.setSpacing(8)
-        self.folder_combo = QComboBox(); self.folder_combo.setMinimumWidth(150); self.folder_combo.currentIndexChanged.connect(self.schedule_save); meta.addWidget(self.folder_combo)
-        self.tags_edit = QLineEdit(); self.tags_edit.setPlaceholderText(tr('Теги через запятую')); self.tags_edit.textChanged.connect(self.schedule_save); meta.addWidget(self.tags_edit, 1)
-        self.pin_button = QToolButton(); self.pin_button.setObjectName('noteTool'); self.pin_button.setCheckable(True); self.pin_button.setText('📌'); self.pin_button.setToolTip(tr('Закрепить')); self.pin_button.clicked.connect(self.schedule_save); meta.addWidget(self.pin_button)
-        self.delete_button = _button(tr('Удалить'), self.delete_note); meta.addWidget(self.delete_button); edit.addLayout(meta)
-        self.tabs = QTabWidget(); edit.addWidget(self.tabs, 1)
-        text_page = QWidget(); text_layout = QVBoxLayout(text_page); text_layout.setContentsMargins(0, 0, 0, 0); text_layout.setSpacing(6)
-        toolbar = QHBoxLayout(); toolbar.setSpacing(3)
-        for label, tip, callback in [('B', tr('Жирный'), lambda:self._char_weight(QFont.Bold)), ('I', tr('Курсив'), self._italic), ('U', tr('Подчёркнутый'), self._underline), ('S', tr('Зачёркнутый'), self._strike), ('H1', tr('Заголовок 1'), lambda:self._heading(1)), ('H2', tr('Заголовок 2'), lambda:self._heading(2)), ('•', tr('Список'), lambda:self._list(QTextListFormat.ListDisc)), ('1.', tr('Нумерованный список'), lambda:self._list(QTextListFormat.ListDecimal)), ('☐', tr('Чек-лист'), self._checklist), ('</>', tr('Код'), self._code), ('▦', tr('Таблица'), self._table)]:
-            toolbar.addWidget(_tool(label, tip, callback))
-        toolbar.addStretch(); text_layout.addLayout(toolbar)
-        self.text_edit = NotesTextEdit(); self.text_edit.textChanged.connect(self.schedule_save); text_layout.addWidget(self.text_edit, 1)
-        self.tabs.addTab(text_page, tr('Текст'))
-        canvas_page = QWidget(); canvas_layout = QVBoxLayout(canvas_page); canvas_layout.setContentsMargins(0, 0, 0, 0); canvas_layout.setSpacing(6)
-        canvas_bar = QHBoxLayout(); canvas_bar.setSpacing(3)
-        self.canvas_tools = {}
-        for key, label, tip, icon in [('pen','✎',tr('Перо'),'pen'), ('rect','▭',tr('Рамка'),'rect'), ('arrow','→',tr('Стрелка'),'arrow'), ('text','T',tr('Текст'),'text'), ('eraser','⌫',tr('Ластик'),'eraser'), ('hand','✋',tr('Перемещение'),'hand')]:
-            control = _tool(label, tip, lambda checked=False, value=key:self._canvas_tool(value), True, icon); self.canvas_tools[key] = control; canvas_bar.addWidget(control)
-        for color in CANVAS_COLORS:
-            swatch = QToolButton(); swatch.setObjectName('noteSwatch'); swatch.setFixedSize(24,24); swatch.setIcon(dot_icon(color, 10)); swatch.setIconSize(QSize(14,14)); swatch.setToolTip(color); swatch.clicked.connect(lambda checked=False, value=color:self.canvas.set_color(value)); canvas_bar.addWidget(swatch)
-        canvas_bar.addWidget(_tool('', tr('Отменить'), lambda:self.canvas.undo(), icon='undo'))
-        canvas_bar.addWidget(_tool('', tr('Очистить холст'), self._clear_canvas, icon='trash'))
-        canvas_bar.addStretch(); self.zoom_label = QLabel('100%'); self.zoom_label.setObjectName('sectionhint'); canvas_bar.addWidget(self.zoom_label); canvas_layout.addLayout(canvas_bar)
-        self.canvas = InfiniteCanvas(); self.canvas.changed.connect(self.schedule_save); self.canvas.zoom_changed.connect(lambda value: self.zoom_label.setText(f'{int(value * 100)}%')); canvas_layout.addWidget(self.canvas, 1)
-        self._canvas_tool('pen')
-        self.tabs.addTab(canvas_page, tr('Холст'))
-        splitter.addWidget(editor); splitter.setSizes([190, 230, 700]); edit.addWidget(QLabel(''), 0)
+    def _make_home(self):
+        page = QWidget()
+        layout = QVBoxLayout(page); layout.setContentsMargins(0, 10, 0, 0); layout.setSpacing(16)
+        header = QHBoxLayout(); header.setSpacing(10)
+        header.addWidget(_label(tr('Заметки'), 'title'))
+        self.count_label = _label('', 'sectionhint')
+        header.addWidget(self.count_label, 0, Qt.AlignVCenter)
+        header.addStretch()
+        self.search = QLineEdit(); self.search.setPlaceholderText(tr('Поиск по заметкам'))
+        self.search.setClearButtonEnabled(True); self.search.setMaximumWidth(290)
+        self.search.textChanged.connect(self.refresh_notes)
+        header.addWidget(self.search)
+        self.new_note_button = _button(tr('Новая заметка'), self.new_note, True)
+        header.addWidget(self.new_note_button)
+        self.home_lock = _tool('', tr('Заблокировать'), self.lock_requested.emit, icon='lock')
+        header.addWidget(self.home_lock)
+        layout.addLayout(header)
+
+        self.filters_scroll = QScrollArea()
+        self.filters_scroll.setWidgetResizable(True)
+        self.filters_scroll.setFixedHeight(46)
+        self.filters_scroll.setFrameShape(QFrame.NoFrame)
+        self.filters_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.filters_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.filters_widget = QWidget()
+        self.filters_layout = QHBoxLayout(self.filters_widget)
+        self.filters_layout.setContentsMargins(0, 0, 0, 0); self.filters_layout.setSpacing(8)
+        self.filters_scroll.setWidget(self.filters_widget)
+        self.filter_group = QButtonGroup(self); self.filter_group.setExclusive(True)
+        layout.addWidget(self.filters_scroll)
+
+        self.home_stack = QStackedWidget()
+        self.notes = QListWidget()
+        self.notes.setObjectName('noteGrid')
+        self.notes.setViewMode(QListView.IconMode)
+        self.notes.setResizeMode(QListView.Adjust)
+        self.notes.setMovement(QListView.Static)
+        self.notes.setWrapping(True)
+        self.notes.setFlow(QListView.LeftToRight)
+        self.notes.setSpacing(6)
+        self.notes.setGridSize(QSize(260, 196))
+        self.notes.setUniformItemSizes(True)
+        self.notes.setSelectionMode(QListView.SingleSelection)
+        self.notes.setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.notes.setMouseTracking(True)
+        self.notes_delegate = NoteCardDelegate(self.notes)
+        self.notes.setItemDelegate(self.notes_delegate)
+        self.notes.itemClicked.connect(self._open_item)
+        self.home_stack.addWidget(self.notes)
+
+        empty = QWidget(); empty_layout = QVBoxLayout(empty); empty_layout.setAlignment(Qt.AlignCenter)
+        card = QFrame(); card.setObjectName('section'); card.setMaximumWidth(470)
+        card_layout = QVBoxLayout(card); card_layout.setContentsMargins(34, 30, 34, 30); card_layout.setSpacing(12)
+        icon = QLabel(); icon.setAlignment(Qt.AlignCenter)
+        icon.setPixmap(glyph('note', '#e8b06a', 52).pixmap(52, 52))
+        self.empty_icon = icon; card_layout.addWidget(icon, 0, Qt.AlignHCenter)
+        self.empty_title = _label('', 'cardtitle'); self.empty_title.setAlignment(Qt.AlignCenter)
+        card_layout.addWidget(self.empty_title)
+        self.empty_hint = _label('', 'sectionhint'); self.empty_hint.setAlignment(Qt.AlignCenter)
+        card_layout.addWidget(self.empty_hint)
+        self.empty_button = _button('', self._empty_action, True)
+        card_layout.addWidget(self.empty_button, 0, Qt.AlignHCenter)
+        empty_layout.addWidget(card)
+        self.empty_page = empty
+        self.home_stack.addWidget(empty)
+        layout.addWidget(self.home_stack, 1)
         return page
 
-    # ---------- filters and notes ----------
+    def _make_editor(self):
+        page = QWidget()
+        layout = QVBoxLayout(page); layout.setContentsMargins(0, 10, 0, 0); layout.setSpacing(14)
+        top = QHBoxLayout(); top.setSpacing(8)
+        self.back_button = _tool('', tr('К заметкам'), self.close_editor, icon='back')
+        top.addWidget(self.back_button)
+        self.editor_status = _label('', 'sectionhint')
+        top.addWidget(self.editor_status, 0, Qt.AlignVCenter)
+        self.editor_date = _label('', 'sectionhint')
+        top.addWidget(self.editor_date, 0, Qt.AlignVCenter)
+        top.addStretch()
+        self.mode_group = QButtonGroup(self); self.mode_group.setExclusive(True)
+        self.write_mode = _mode_button(tr('Текст'), tr('Текст'), 'note',
+                                       lambda checked=False: self.set_mode('write'))
+        self.draw_mode = _mode_button(tr('Рисовать'), tr('Рисовать'), 'pen',
+                                      lambda checked=False: self.set_mode('draw'))
+        self.mode_group.addButton(self.write_mode)
+        self.mode_group.addButton(self.draw_mode)
+        top.addWidget(self.write_mode); top.addWidget(self.draw_mode)
+        self.pin_button = _tool('', tr('Закрепить'), self._pin_changed, True, icon='pin')
+        self.delete_button = _tool('', tr('Удалить'), self.delete_note, icon='trash')
+        top.addWidget(self.pin_button); top.addWidget(self.delete_button)
+        layout.addLayout(top)
+
+        sheet = QFrame(); sheet.setObjectName('noteSheet')
+        sheet_layout = QVBoxLayout(sheet); sheet_layout.setContentsMargins(30, 24, 30, 24); sheet_layout.setSpacing(6)
+        self.title_edit = QLineEdit(); self.title_edit.setObjectName('noteTitle')
+        self.title_edit.setPlaceholderText(tr('Заголовок'))
+        self.title_edit.textChanged.connect(self.schedule_save)
+        sheet_layout.addWidget(self.title_edit)
+        self.tags_edit = QLineEdit(); self.tags_edit.setObjectName('noteTags')
+        self.tags_edit.setPlaceholderText(tr('Добавь теги через запятую'))
+        self.tags_edit.textChanged.connect(self.schedule_save)
+        sheet_layout.addWidget(self.tags_edit)
+
+        self.editor_stack = QStackedWidget()
+        write_page = QWidget(); write_layout = QVBoxLayout(write_page)
+        write_layout.setContentsMargins(0, 8, 0, 0); write_layout.setSpacing(8)
+        toolbar = QHBoxLayout(); toolbar.setSpacing(2)
+        for icon, tip, callback in [
+            ('bold', tr('Жирный'), lambda: self._char_weight(QFont.Bold)),
+            ('italic', tr('Курсив'), self._italic),
+            ('underline', tr('Подчёркнутый'), self._underline),
+            ('strike', tr('Зачёркнутый'), self._strike),
+            ('heading', tr('Заголовок'), self._heading),
+            ('list', tr('Список'), lambda: self._list(QTextListFormat.ListDisc)),
+            ('numbered', tr('Нумерованный список'), lambda: self._list(QTextListFormat.ListDecimal)),
+            ('checklist', tr('Чек-лист'), self._checklist),
+            ('code', tr('Код'), self._code),
+            ('table', tr('Таблица'), self._table),
+        ]:
+            toolbar.addWidget(_tool('', tip, callback, icon=icon))
+        toolbar.addStretch(); write_layout.addLayout(toolbar)
+        self.text_edit = NotesTextEdit()
+        self.text_edit.textChanged.connect(self.schedule_save)
+        write_layout.addWidget(self.text_edit, 1)
+        self.editor_stack.addWidget(write_page)
+
+        draw_page = QWidget(); draw_layout = QVBoxLayout(draw_page)
+        draw_layout.setContentsMargins(0, 8, 0, 0); draw_layout.setSpacing(8)
+        canvas_bar = QHBoxLayout(); canvas_bar.setSpacing(3)
+        self.canvas_tools = {}
+        for key, tip, icon in [('pen', tr('Перо'), 'pen'), ('rect', tr('Рамка'), 'rect'),
+                               ('arrow', tr('Стрелка'), 'arrow'), ('text', tr('Текст'), 'text'),
+                               ('eraser', tr('Ластик'), 'eraser'), ('hand', tr('Перемещение'), 'hand')]:
+            control = _tool('', tip, lambda checked=False, value=key: self._canvas_tool(value),
+                            True, icon=icon)
+            self.canvas_tools[key] = control; canvas_bar.addWidget(control)
+        for color in CANVAS_COLORS:
+            swatch = QToolButton(); swatch.setObjectName('noteSwatch'); swatch.setFixedSize(24, 24)
+            swatch.setIcon(dot_icon(color, 10)); swatch.setIconSize(QSize(14, 14))
+            swatch.setToolTip(color)
+            swatch.clicked.connect(lambda checked=False, value=color: self.canvas.set_color(value))
+            canvas_bar.addWidget(swatch)
+        canvas_bar.addWidget(_tool('', tr('Отменить'), lambda: self.canvas.undo(), icon='undo'))
+        canvas_bar.addWidget(_tool('', tr('Очистить холст'), self._clear_canvas, icon='trash'))
+        canvas_bar.addStretch()
+        self.zoom_label = _label('100%', 'sectionhint')
+        canvas_bar.addWidget(self.zoom_label)
+        draw_layout.addLayout(canvas_bar)
+        self.canvas = InfiniteCanvas()
+        self.canvas.changed.connect(self.schedule_save)
+        self.canvas.zoom_changed.connect(lambda value: self.zoom_label.setText(f'{int(value * 100)}%'))
+        draw_layout.addWidget(self.canvas, 1)
+        self.editor_stack.addWidget(draw_page)
+        self._canvas_tool('pen')
+
+        sheet_layout.addWidget(self.editor_stack, 1)
+        layout.addWidget(sheet, 1)
+        self.set_mode('write')
+        return page
+
+    # ---------- home ----------
     def refresh_filters(self):
-        current = self.current_folder
-        self.folders.blockSignals(True); self.folders.clear()
-        for label, value in [(tr('Все заметки'), '__all__'), (tr('Закреплённые'), '__pinned__')]:
-            item = QListWidgetItem(label); item.setData(Qt.UserRole, value); self.folders.addItem(item)
-        for folder in self.store.folders():
-            item = QListWidgetItem(folder); item.setData(Qt.UserRole, folder); self.folders.addItem(item)
-        self.folders.blockSignals(False)
-        index = next((i for i in range(self.folders.count()) if self.folders.item(i).data(Qt.UserRole) == current), 0)
-        self.folders.blockSignals(True);self.folders.setCurrentRow(index);self.folders.blockSignals(False); self.current_folder = self.folders.item(index).data(Qt.UserRole)
-        self.refresh_tags()
-        selected_folder = self.folder_combo.currentData()
-        self.folder_combo.blockSignals(True); self.folder_combo.clear(); self.folder_combo.addItem(tr('Без папки'), '')
-        for folder in self.store.folders(): self.folder_combo.addItem(folder, folder)
-        index = self.folder_combo.findData(selected_folder)
-        self.folder_combo.setCurrentIndex(max(0, index))
-        self.folder_combo.blockSignals(False)
-        self.refresh_notes()
+        tags = self.store.tags()
+        current = self.current_filter
+        if current == '__pinned__':
+            pass
+        elif current is not None and current not in tags:
+            current = None
+        while self.filters_layout.count():
+            item = self.filters_layout.takeAt(0)
+            widget = item.widget()
+            if widget: widget.deleteLater()
+        choices = [(None, tr('Все')), ('__pinned__', tr('Закреплённые'))]
+        choices += [(tag, '#' + tag) for tag in tags]
+        for value, label in choices:
+            chip = QPushButton(label)
+            chip.setObjectName('noteChip'); chip.setCheckable(True); chip.setCursor(Qt.PointingHandCursor)
+            chip.clicked.connect(lambda checked=False, selected=value: self.set_filter(selected))
+            self.filter_group.addButton(chip)
+            self.filters_layout.addWidget(chip)
+            if value == current: chip.setChecked(True)
+        self.filters_layout.addStretch()
+        self.current_filter = current
+        if current is None and self.filters_layout.count():
+            first = self.filters_layout.itemAt(0).widget()
+            if first: first.setChecked(True)
 
-    def refresh_tags(self):
-        current_tag = self.current_tag
-        self.tags.blockSignals(True); self.tags.clear()
-        item = QListWidgetItem(tr('Все теги')); item.setData(Qt.UserRole, None); self.tags.addItem(item)
-        for tag in self.store.tags():
-            item = QListWidgetItem('#'+tag); item.setData(Qt.UserRole, tag); self.tags.addItem(item)
-        index = next((i for i in range(self.tags.count()) if self.tags.item(i).data(Qt.UserRole) == current_tag), 0)
-        self.tags.setCurrentRow(index); self.tags.blockSignals(False)
-        self.current_tag = self.tags.item(index).data(Qt.UserRole)
-
-    def filters_changed(self, *args):
-        if self._loading:return
-        self.save_note()
-        self.current_folder = self.folders.currentItem().data(Qt.UserRole) if self.folders.currentItem() else '__all__'
-        self.current_tag = self.tags.currentItem().data(Qt.UserRole) if self.tags.currentItem() else None
+    def set_filter(self, value):
+        self.current_filter = value
         self.refresh_notes()
 
     def refresh_notes(self, *args):
-        folder = None if self.current_folder in (None, '__all__', '__pinned__') else self.current_folder
-        pinned = self.current_folder == '__pinned__'
-        selected = self.current_note_id
-        rows = self.store.search(self.search.text(), folder=folder, tag=self.current_tag, pinned_only=pinned)
+        pinned = self.current_filter == '__pinned__'
+        tag = self.current_filter if self.current_filter not in (None, '__pinned__') else None
+        rows = self.store.search(self.search.text(), tag=tag, pinned_only=pinned)
         self.notes.blockSignals(True); self.notes.clear()
         for note in rows:
-            title = note.get('title') or tr('Без названия')
-            text = NotesStore.note_text(note)
-            item = QListWidgetItem(title)
+            item = QListWidgetItem(note.get('title') or tr('Без названия'))
             item.setData(Qt.UserRole, note.get('id'))
-            item.setData(Qt.UserRole + 2, text[:160])
+            item.setData(Qt.UserRole + 2, NotesStore.note_text(note)[:260])
             item.setData(Qt.UserRole + 3, bool(note.get('pinned')))
-            item.setToolTip((title + '\n' + text[:300]) if text else title)
+            item.setData(Qt.UserRole + 4, list(note.get('tags', [])))
+            item.setData(Qt.UserRole + 5, note.get('updated', 0))
+            item.setData(Qt.UserRole + 6, NotesStore.drawing_count(note))
             self.notes.addItem(item)
         self.notes.blockSignals(False)
-        index = next((i for i in range(self.notes.count()) if self.notes.item(i).data(Qt.UserRole) == selected), 0 if self.notes.count() else -1)
-        if index >= 0: self.notes.setCurrentRow(index)
-        self.status.setText(tr('1 заметка') if len(rows) == 1 else trf('{count} заметок', count=len(rows)))
-        self._update_editor_enabled(bool(rows))
-
-    def _update_editor_enabled(self, enabled):
-        for widget in (self.title_edit, self.folder_combo, self.tags_edit, self.pin_button, self.delete_button, self.text_edit, self.tabs):
-            widget.setEnabled(enabled)
-
-    def note_selected(self, current, previous):
-        if self._loading: return
-        self.save_note()
-        note = self.store.note(current.data(Qt.UserRole)) if current else None
-        self.current_note_id = note.get('id') if note else None
-        self._loading = True
-        if note:
-            self.title_edit.setText(note.get('title', ''))
-            self.tags_edit.setText(', '.join(note.get('tags', [])))
-            self.pin_button.setChecked(bool(note.get('pinned')))
-            index = self.folder_combo.findData(note.get('folder', '')); self.folder_combo.setCurrentIndex(max(0, index))
-            self.text_edit.setHtml(note.get('body_html', ''))
-            self.canvas.set_strokes(note.get('drawing') or {})
-            self.tabs.setCurrentIndex(0)
+        count = len(rows)
+        self.count_label.setText(tr('1 заметка') if count == 1 else trf('{count} заметок', count=count))
+        if rows:
+            self.home_stack.setCurrentWidget(self.notes)
         else:
-            self.title_edit.clear(); self.tags_edit.clear(); self.text_edit.clear(); self.canvas.set_strokes([]); self.pin_button.setChecked(False)
+            self._show_empty()
+        return rows
+
+    def _show_empty(self):
+        searching = bool(self.search.text().strip()) or self.current_filter is not None
+        if searching:
+            self._empty_mode = 'reset'
+            self.empty_title.setText(tr('Ничего не найдено'))
+            self.empty_hint.setText(tr('Попробуй другой запрос или сбрось фильтр.'))
+            self.empty_button.setText(tr('Показать все'))
+        else:
+            self._empty_mode = 'new'
+            self.empty_title.setText(tr('Пока нет заметок'))
+            self.empty_hint.setText(tr('Создай первую заметку — она появится здесь.'))
+            self.empty_button.setText(tr('Создать заметку'))
+        self.home_stack.setCurrentWidget(self.empty_page)
+
+    def _empty_action(self):
+        if self._empty_mode == 'reset':
+            self.search.blockSignals(True); self.search.clear(); self.search.blockSignals(False)
+            self.set_filter(None)
+            self.refresh_filters()
+        else:
+            self.new_note()
+
+    def _open_item(self, item):
+        if item: self.open_note(item.data(Qt.UserRole))
+
+    # ---------- editor ----------
+    def new_note(self):
+        self.save_note()
+        note = self.store.add_note('')
+        self.open_note(note['id'], focus_title=True)
+
+    def open_note(self, note_id, focus_title=False):
+        note = self.store.note(note_id)
+        if not note: return
+        self.save_note()
+        self.current_note_id = note_id
+        self._loading = True
+        self.title_edit.setText(note.get('title', ''))
+        self.tags_edit.setText(', '.join('#'+tag for tag in note.get('tags', [])))
+        self.pin_button.setChecked(bool(note.get('pinned')))
+        self.text_edit.setHtml(note.get('body_html', ''))
+        self.canvas.set_strokes(note.get('drawing') or {})
         self._loading = False
+        has_text = bool(NotesStore.note_text({'body_html': note.get('body_html', '')}))
+        drawing = NotesStore.drawing_count(note)
+        self.set_mode('write' if has_text or not drawing else 'draw')
+        self.editor_status.setText(tr('Сохранено'))
+        self.editor_date.setText(_date_label(note.get('updated', 0)))
+        self.root_stack.setCurrentWidget(self.editor)
+        if focus_title or not has_text:
+            self.title_edit.setFocus()
+        else:
+            self.text_edit.setFocus()
+            self.text_edit.moveCursor(QTextCursor.End)
+
+    def close_editor(self):
+        self.save_note()
+        self.refresh_filters()
+        self.refresh_notes()
+        self.root_stack.setCurrentWidget(self.home)
+
+    def set_mode(self, mode):
+        self.write_mode.setChecked(mode == 'write')
+        self.draw_mode.setChecked(mode == 'draw')
+        self.editor_stack.setCurrentIndex(0 if mode == 'write' else 1)
+        if mode == 'draw': self.canvas.setFocus()
+
+    def _pin_changed(self, checked=False):
+        if not self.current_note_id: return
+        try:
+            self.store.update_note(self.current_note_id, pinned=self.pin_button.isChecked())
+        except NotesError as error:
+            self.editor_status.setText(str(error)); return
+        self.editor_status.setText(tr('Сохранено'))
+
+    def delete_note(self):
+        if not self.current_note_id: return
+        box = QMessageBox(self); box.setIcon(QMessageBox.Warning); box.setWindowTitle(tr('Удалить заметку'))
+        box.setText(tr('Удалить эту заметку? Это действие нельзя отменить.'))
+        delete = box.addButton(tr('Удалить'), QMessageBox.DestructiveRole)
+        cancel = box.addButton(tr('Отмена'), QMessageBox.RejectRole)
+        box.setDefaultButton(cancel); box.exec()
+        if box.clickedButton() is not delete: return
+        self._autosave.stop()
+        self.store.delete_note(self.current_note_id)
+        self.current_note_id = None
+        self.close_editor()
 
     def schedule_save(self, *args):
         if self._loading or not self.current_note_id: return
-        self.status.setText(tr('Сохранение…')); self._autosave.start(700)
+        self.editor_status.setText(tr('Сохранение…'))
+        self._autosave.start(650)
 
     def save_note(self):
         if self._loading or not self.current_note_id: return
@@ -558,95 +806,57 @@ class NotesPage(QWidget):
         tags = [tag.strip().lstrip('#') for tag in self.tags_edit.text().split(',') if tag.strip()]
         try:
             note = self.store.update_note(self.current_note_id, title=self.title_edit.text(),
-                body_html=self.text_edit.toHtml(), drawing=self.canvas.drawing(), tags=tags,
-                folder=self.folder_combo.currentData() or '', pinned=self.pin_button.isChecked())
+                body_html=self.text_edit.toHtml(), drawing=self.canvas.drawing(),
+                tags=tags, pinned=self.pin_button.isChecked())
         except NotesError as error:
-            self.status.setText(str(error)); return
-        self.status.setText(tr('Сохранено'))
-        current = self.notes.currentItem()
-        if current and current.data(Qt.UserRole) == self.current_note_id:
-            current.setData(Qt.DisplayRole, self.title_edit.text() or tr('Без названия'))
-            current.setData(Qt.UserRole + 2, NotesStore.note_text(note)[:160])
-            current.setData(Qt.UserRole + 3, self.pin_button.isChecked())
-        self.refresh_tags()
+            self.editor_status.setText(str(error)); return
+        self.editor_status.setText(tr('Сохранено'))
+        self.editor_date.setText(_date_label(note.get('updated', 0)))
 
-    def new_note(self):
+    def apply_theme(self, colors):
+        self.canvas.background = QColor(colors['bg'])
+        self.canvas.grid = QColor(colors['line'])
+        self.canvas.update()
+        self.notes_delegate.set_colors(colors)
+        for button in self.findChildren(QToolButton):
+            name = button.property('glyph')
+            if name:
+                button.setIcon(glyph(name, colors['muted'], 17))
+        if hasattr(self, 'empty_icon'):
+            self.empty_icon.setPixmap(glyph('note', colors['accent'], 52).pixmap(52, 52))
+
+    def save_on_exit(self):
         self.save_note()
-        if self.search.text():
-            self.search.blockSignals(True); self.search.clear(); self.search.blockSignals(False)
-        self.current_tag = None
-        if self.current_folder == '__pinned__':
-            self.current_folder = '__all__'
-        folder = self.current_folder if self.current_folder not in (None, '__all__') else ''
-        note = self.store.add_note(folder, '')
-        self.current_note_id = None
-        self._loading = True
-        self.refresh_filters()
-        self._loading = False
-        index = next((i for i in range(self.notes.count()) if self.notes.item(i).data(Qt.UserRole) == note['id']), -1)
-        if index >= 0:
-            item = self.notes.item(index)
-            self.notes.setCurrentRow(index)
-            if self.current_note_id != note['id']:
-                self.note_selected(item, None)
-        self.title_edit.setFocus()
-
-    def delete_note(self):
-        if not self.current_note_id: return
-        box = QMessageBox(self); box.setIcon(QMessageBox.Warning); box.setWindowTitle(tr('Удалить заметку'))
-        box.setText(tr('Удалить эту заметку? Это действие нельзя отменить.'))
-        delete = box.addButton(tr('Удалить'), QMessageBox.DestructiveRole); cancel = box.addButton(tr('Отмена'), QMessageBox.RejectRole); box.setDefaultButton(cancel); box.exec()
-        if box.clickedButton() is not delete: return
-        self._autosave.stop(); self.store.delete_note(self.current_note_id); self.current_note_id = None; self.refresh_filters(); self.refresh_notes()
-        if self.notes.count(): self.notes.setCurrentRow(0)
-
-    def new_folder(self):
-        name, ok = QInputDialog.getText(self, tr('Новая папка'), tr('Название папки'))
-        if not ok or not name.strip(): return
-        try: self.store.add_folder(name)
-        except NotesError as error: return self.status.setText(str(error))
-        self.refresh_filters()
-
-    def folder_menu(self, position):
-        item = self.folders.itemAt(position)
-        if not item: return
-        value = item.data(Qt.UserRole)
-        if value in ('__all__', '__pinned__'): return
-        menu = QMenu(self); rename = menu.addAction(tr('Переименовать…')); remove = menu.addAction(tr('Удалить папку'))
-        chosen = menu.exec(self.folders.mapToGlobal(position))
-        if chosen is rename:
-            name, ok = QInputDialog.getText(self, tr('Переименовать папку'), tr('Новое название'), QLineEdit.Normal, value)
-            if ok:
-                try: self.store.rename_folder(value, name)
-                except NotesError as error: return self.status.setText(str(error))
-                self.refresh_filters()
-        elif chosen is remove:
-            box = QMessageBox(self); box.setIcon(QMessageBox.Warning); box.setWindowTitle(tr('Удалить папку'))
-            box.setText(trf('Удалить папку «{name}»? Заметки останутся без папки.', name=value))
-            delete = box.addButton(tr('Удалить'), QMessageBox.DestructiveRole); cancel = box.addButton(tr('Отмена'), QMessageBox.RejectRole); box.setDefaultButton(cancel); box.exec()
-            if box.clickedButton() is delete:
-                self.store.delete_folder(value); self.refresh_filters()
 
     # ---------- formatting ----------
     def _char_weight(self, weight):
         cursor = self.text_edit.textCursor(); fmt = QTextCharFormat()
-        fmt.setFontWeight(weight); cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
+        current = cursor.charFormat().fontWeight()
+        fmt.setFontWeight(QFont.Normal if current >= QFont.Bold else QFont.Bold)
+        cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
 
     def _italic(self):
         cursor = self.text_edit.textCursor(); fmt = QTextCharFormat()
-        fmt.setFontItalic(not cursor.charFormat().fontItalic()); cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
+        fmt.setFontItalic(not cursor.charFormat().fontItalic())
+        cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
 
     def _underline(self):
         cursor = self.text_edit.textCursor(); fmt = QTextCharFormat()
-        fmt.setFontUnderline(not cursor.charFormat().fontUnderline()); cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
+        fmt.setFontUnderline(not cursor.charFormat().fontUnderline())
+        cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
 
     def _strike(self):
         cursor = self.text_edit.textCursor(); fmt = QTextCharFormat()
-        fmt.setFontStrikeOut(not cursor.charFormat().fontStrikeOut()); cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
+        fmt.setFontStrikeOut(not cursor.charFormat().fontStrikeOut())
+        cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
 
-    def _heading(self, level):
-        cursor = self.text_edit.textCursor(); block = QTextBlockFormat(); block.setHeadingLevel(level)
-        cursor.setBlockFormat(block); fmt = QTextCharFormat(); fmt.setFontPointSize(20 if level == 1 else 16); fmt.setFontWeight(QFont.Bold)
+    def _heading(self):
+        cursor = self.text_edit.textCursor(); block = QTextBlockFormat()
+        heading = cursor.blockFormat().headingLevel() == 0
+        block.setHeadingLevel(1 if heading else 0)
+        cursor.setBlockFormat(block)
+        fmt = QTextCharFormat(); fmt.setFontPointSize(24 if heading else 13)
+        fmt.setFontWeight(QFont.Bold if heading else QFont.Normal)
         cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
 
     def _list(self, style):
@@ -657,30 +867,26 @@ class NotesPage(QWidget):
         self.text_edit.toggle_checklist()
 
     def _code(self):
-        cursor = self.text_edit.textCursor(); block = QTextBlockFormat(); block.setBackground(QColor('#1b1f27')); cursor.setBlockFormat(block)
-        fmt = QTextCharFormat(); fmt.setFontFamilies(['monospace']); fmt.setForeground(QColor('#d8e0f0')); fmt.setFontPointSize(11)
+        cursor = self.text_edit.textCursor(); block = QTextBlockFormat()
+        block.setBackground(QColor('#1b1f27')); cursor.setBlockFormat(block)
+        fmt = QTextCharFormat(); fmt.setFontFamilies(['monospace'])
+        fmt.setForeground(QColor('#d8e0f0')); fmt.setFontPointSize(11)
         cursor.mergeCharFormat(fmt); self.text_edit.setTextCursor(cursor)
 
     def _table(self):
-        cursor = self.text_edit.textCursor(); cursor.insertTable(2, 2); self.text_edit.setTextCursor(cursor)
+        cursor = self.text_edit.textCursor(); cursor.insertTable(2, 2)
+        self.text_edit.setTextCursor(cursor)
 
     # ---------- canvas ----------
     def _canvas_tool(self, tool):
         self.canvas.set_tool(tool)
-        for key, button in self.canvas_tools.items(): button.setChecked(key == tool)
+        for key, button in self.canvas_tools.items():
+            button.setChecked(key == tool)
 
     def _clear_canvas(self):
         box = QMessageBox(self); box.setIcon(QMessageBox.Warning); box.setWindowTitle(tr('Очистить холст'))
         box.setText(tr('Удалить все рисунки на этом холсте?'))
-        clear = box.addButton(tr('Очистить'), QMessageBox.DestructiveRole); cancel = box.addButton(tr('Отмена'), QMessageBox.RejectRole); box.setDefaultButton(cancel); box.exec()
+        clear = box.addButton(tr('Очистить'), QMessageBox.DestructiveRole)
+        cancel = box.addButton(tr('Отмена'), QMessageBox.RejectRole)
+        box.setDefaultButton(cancel); box.exec()
         if box.clickedButton() is clear: self.canvas.clear()
-
-    def apply_theme(self, colors):
-        self.canvas.background = QColor(colors['bg'])
-        self.canvas.grid = QColor(colors['line'])
-        self.canvas.update()
-        if hasattr(self, 'notes_delegate'):
-            self.notes_delegate.set_colors(colors)
-
-    def save_on_exit(self):
-        self.save_note()

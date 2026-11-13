@@ -566,11 +566,21 @@ class Window(QMainWindow):
         QToolButton#noteTool {{ padding:0; border-radius:8px; font-size:13px; font-weight:600; }}
         QToolButton#noteTool:hover {{ background:{c['card']}; }}
         QToolButton#noteTool:checked {{ background:{c['soft']}; border-color:{c['accent']}; color:{c['accent']}; }}
+        QToolButton#noteMode {{ padding:4px 12px; border-radius:9px; font-size:12px; }}
+        QToolButton#noteMode:checked {{ background:{c['soft']}; border-color:{c['line']}; }}
         QToolButton#noteSwatch {{ padding:0; border-radius:12px; }}
-        QTabWidget::pane {{ border:1px solid {c['line']}; border-radius:12px; top:-1px; background:{c['input']}; }}
-        QTabBar::tab {{ background:transparent; color:{c['muted']}; border:1px solid transparent; border-bottom:0; padding:7px 18px; border-top-left-radius:9px; border-top-right-radius:9px; }}
-        QTabBar::tab:selected {{ background:{c['input']}; color:{c['text']}; border-color:{c['line']}; }}
-        QTabBar::tab:hover {{ color:{c['text']}; }}
+        QFrame#noteSheet {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:20px; }}
+        QLineEdit#noteTitle {{ background:transparent; border:0; padding:0; font-size:30px; font-weight:600; }}
+        QLineEdit#noteTitle:focus {{ border:0; }}
+        QLineEdit#noteTags {{ background:transparent; border:0; padding:0; color:{c['muted']}; font-size:13px; }}
+        QLineEdit#noteTags:focus {{ border:0; }}
+        QTextEdit#noteBody {{ background:transparent; border:0; padding:0; }}
+        QTextEdit#noteBody:focus {{ border:0; }}
+        QPushButton#noteChip {{ background:{c['input']}; color:{c['muted']}; border:1px solid transparent; border-radius:14px; padding:6px 14px; font-size:12px; }}
+        QPushButton#noteChip:hover {{ color:{c['text']}; background:{c['card']}; }}
+        QPushButton#noteChip:checked {{ color:{c['accent']}; background:{c['soft']}; border-color:{c['accent']}; font-weight:600; }}
+        QListWidget#noteGrid {{ background:transparent; border:0; outline:0; }}
+        QListWidget#noteGrid::item {{ background:transparent; border:0; }}
         QComboBox {{ padding-right:32px; }}
         QComboBox::drop-down {{ border:0; width:30px; }}
         {combo_arrow}
@@ -1779,7 +1789,9 @@ class Window(QMainWindow):
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Escape:
             if self.stack.currentIndex()==self.pages.get('notes'):
-                if self.notes_page.search.text():self.notes_page.search.clear()
+                if self.notes_page.root_stack.currentWidget() is self.notes_page.editor:
+                    self.notes_page.close_editor()
+                elif self.notes_page.search.text():self.notes_page.search.clear()
                 else:super().keyPressEvent(event)
                 return
             if self.search.text():self.search.clear()
@@ -1805,11 +1817,15 @@ class Window(QMainWindow):
     def install_shortcuts(self):
         def bind(sequence,callback):
             shortcut=QShortcut(QKeySequence(sequence),self);shortcut.setContext(Qt.WindowShortcut);shortcut.activated.connect(callback);return shortcut
-        self.shortcut_objects=[bind('Ctrl+F',self.focus_search),bind('Ctrl+R',self.refresh_library)]
+        self.shortcut_objects=[bind('Ctrl+F',self.focus_search),bind('Ctrl+R',self.refresh_library),bind('Ctrl+N',self.new_note_shortcut)]
     def focus_search(self):
         if self.stack.currentIndex()==self.pages.get('notes'):
+            if self.notes_page.root_stack.currentWidget() is self.notes_page.editor:
+                self.notes_page.close_editor()
             self.notes_page.search.setFocus(Qt.ShortcutFocusReason);self.notes_page.search.selectAll();return
         self.show_gallery(self.current_filter);self.search.setFocus(Qt.ShortcutFocusReason);self.search.selectAll()
+    def new_note_shortcut(self):
+        if self.stack.currentIndex()==self.pages.get('notes'):self.notes_page.new_note()
     def hide_toast(self):
         animation=QPropertyAnimation(self.toast_effect,b'opacity',self);animation.setDuration(150);animation.setStartValue(self.toast_effect.opacity())
         animation.setEndValue(0.0);animation.setEasingCurve(QEasingCurve.OutCubic)

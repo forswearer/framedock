@@ -24,21 +24,21 @@ class NotesStoreTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_note_crud_persists_across_reopen(self):
-        note = self.store.add_note('Games', 'Elden Ring')
+        note = self.store.add_note('Elden Ring')
         self.store.update_note(note['id'], body_html='<p>Boss: <b>Malenia</b></p>',
                                tags=['souls', '#boss', 'souls', 'x' * 40], pinned=True)
         reopened = NotesStore(self.root)
         saved = reopened.note(note['id'])
         self.assertEqual(saved['title'], 'Elden Ring')
-        self.assertEqual(saved['folder'], 'Games')
         self.assertEqual(saved['tags'], ['souls', 'boss'])
         self.assertTrue(saved['pinned'])
+        self.assertNotIn('folder', saved)
         self.assertEqual(reopened.path.stat().st_mode & 0o777, 0o600)
 
     def test_search_matches_title_body_tags_and_canvas_text(self):
-        one = self.store.add_note('', 'Shopping')
+        one = self.store.add_note('Shopping')
         self.store.update_note(one['id'], body_html='<p>Buy milk and bread</p>', tags=['home'])
-        two = self.store.add_note('', 'Schema')
+        two = self.store.add_note('Schema')
         self.store.update_note(two['id'], drawing={'version': 1, 'strokes': [
             {'kind': 'text', 'x': 10, 'y': 10, 'text': 'Discord gateway'}]})
         self.assertEqual([n['id'] for n in self.store.search('milk')], [one['id']])
@@ -47,33 +47,34 @@ class NotesStoreTests(unittest.TestCase):
         self.assertEqual(self.store.search('nothing'), [])
 
     def test_search_does_not_leak_generated_html_css(self):
-        note = self.store.add_note('', 'Styled')
+        note = self.store.add_note('Styled')
         self.store.update_note(note['id'], body_html='<html><head><style>p { color: red; }</style></head>'
                                                      '<body><p>Visible words</p></body></html>')
         self.assertNotIn('color', NotesStore.note_text(note))
         self.assertIn('Visible words', NotesStore.note_text(note))
 
     def test_pinned_notes_sort_first_then_by_update_time(self):
-        old = self.store.add_note('', 'Old')
-        new = self.store.add_note('', 'New')
+        old = self.store.add_note('Old')
+        new = self.store.add_note('New')
         self.store.update_note(old['id'], pinned=True)
         self.assertEqual([n['id'] for n in self.store.notes()][0], old['id'])
         self.store.update_note(new['id'], body_html='<p>changed</p>')
         self.assertEqual(self.store.notes()[0]['id'], old['id'])
 
-    def test_folders_rename_delete_and_keep_notes(self):
-        self.store.add_folder('Work')
-        note = self.store.add_note('Work', 'Plan')
-        self.store.rename_folder('Work', 'Projects')
-        self.assertEqual(self.store.note(note['id'])['folder'], 'Projects')
-        self.store.delete_folder('Projects')
-        self.assertEqual(self.store.folders(), [])
-        self.assertEqual(self.store.note(note['id'])['folder'], '')
-        with self.assertRaises(NotesError):
-            self.store.add_folder('   ')
+    def test_legacy_folders_are_dropped(self):
+        self.store.path.write_text(json.dumps({
+            'version': 1, 'folders': ['Work'],
+            'notes': [{'id': 'a', 'title': 'Old', 'folder': 'Work', 'body_html': '',
+                       'drawing': {'version': 1, 'strokes': []}, 'tags': [], 'pinned': False,
+                       'created': 1, 'updated': 1}],
+        }), encoding='utf-8')
+        reopened = NotesStore(self.root)
+        self.assertNotIn('folders', reopened.data)
+        self.assertEqual(reopened.notes()[0]['title'], 'Old')
+        self.assertNotIn('folder', reopened.notes()[0])
 
     def test_delete_note_and_unknown_note_error(self):
-        note = self.store.add_note('', 'Temporary')
+        note = self.store.add_note('Temporary')
         self.assertTrue(self.store.delete_note(note['id']))
         self.assertFalse(self.store.delete_note(note['id']))
         with self.assertRaises(NotesError):
@@ -139,28 +140,71 @@ class NotesPageTests(unittest.TestCase):
         self.app.processEvents()
         self.temp.cleanup()
 
-    def test_create_edit_search_and_reopen_note(self):
+    def test_home_starts_empty_with_a_creation_action(self):
+        self.assertIs(self.page.root_stack.currentWidget(), self.page.home)
+        self.assertIs(self.page.home_stack.currentWidget(), self.page.empty_page)
+        self.assertEqual(self.page.empty_button.text(), 'Create a note')
+
+    def test_new_note_opens_a_clean_editor_and_returns_to_the_card_grid(self):
         self.page.new_note()
+        self.app.processEvents()
+        self.assertIs(self.page.root_stack.currentWidget(), self.page.editor)
         self.page.title_edit.setText('Release plan')
         self.page.text_edit.setHtml('<p>Ship <b>notes</b></p>')
         self.page.tags_edit.setText('work, release')
-        self.page.store.add_folder('Work')
-        self.page.refresh_filters()
-        self.page.folder_combo.setCurrentIndex(self.page.folder_combo.findData('Work'))
         self.page.save_note()
         note = self.page.store.note(self.page.current_note_id)
         self.assertEqual(note['title'], 'Release plan')
         self.assertEqual(note['tags'], ['work', 'release'])
-        self.assertEqual(note['folder'], 'Work')
-        self.page.search.setText('ship')
+        self.page.close_editor()
+        self.app.processEvents()
+        self.assertIs(self.page.root_stack.currentWidget(), self.page.home)
+        self.assertEqual(self.page.notes.count(), 1)
+        self.assertIs(self.page.home_stack.currentWidget(), self.page.notes)
+
+    def test_clicking_a_card_opens_the_note_and_search_filters_cards(self):
+        self.page.new_note()
+        self.page.title_edit.setText('Release plan')
+        self.page.text_edit.setHtml('<p>Ship notes</p>')
+        self.page.save_note()
+        second = self.page.store.add_note('Shopping')
+        self.page.store.update_note(second['id'], body_html='<p>milk and bread</p>')
+        self.page.close_editor()
+        self.app.processEvents()
+        self.assertEqual(self.page.notes.count(), 2)
+        self.page.search.setText('milk')
         self.app.processEvents()
         self.assertEqual(self.page.notes.count(), 1)
-        reopened = NotesStore(self.config.root)
-        self.assertEqual(reopened.notes()[0]['title'], 'Release plan')
+        item = self.page.notes.item(0)
+        self.assertEqual(item.data(Qt.UserRole), second['id'])
+        self.page._open_item(item)
+        self.app.processEvents()
+        self.assertIs(self.page.root_stack.currentWidget(), self.page.editor)
+        self.assertEqual(self.page.title_edit.text(), 'Shopping')
 
-    def test_canvas_strokes_are_saved_with_the_note(self):
+    def test_pin_and_tag_filters_show_the_right_notes(self):
+        first = self.page.store.add_note('Pinned plan')
+        self.page.store.update_note(first['id'], tags=['work'], pinned=True)
+        second = self.page.store.add_note('Home list')
+        self.page.store.update_note(second['id'], tags=['home'])
+        self.page.refresh_filters()
+        self.page.set_filter('__pinned__')
+        self.app.processEvents()
+        self.assertEqual(self.page.notes.count(), 1)
+        self.assertEqual(self.page.notes.item(0).data(Qt.UserRole), first['id'])
+        self.page.set_filter('home')
+        self.app.processEvents()
+        self.assertEqual(self.page.notes.count(), 1)
+        self.assertEqual(self.page.notes.item(0).data(Qt.UserRole), second['id'])
+        self.page.set_filter(None)
+        self.app.processEvents()
+        self.assertEqual(self.page.notes.count(), 2)
+
+    def test_canvas_mode_and_strokes_are_saved_with_the_note(self):
         self.page.new_note()
         self.page.title_edit.setText('Diagram')
+        self.page.set_mode('draw')
+        self.assertEqual(self.page.editor_stack.currentIndex(), 1)
         self.page.canvas.strokes = [
             {'kind': 'rect', 'x1': 10, 'y1': 10, 'x2': 90, 'y2': 60, 'color': '#e8b06a', 'width': 3},
             {'kind': 'text', 'x': 15, 'y': 40, 'text': 'API', 'color': '#f4f1ea', 'size': 18},
@@ -169,20 +213,14 @@ class NotesPageTests(unittest.TestCase):
         note = self.page.store.note(self.page.current_note_id)
         self.assertEqual(len(note['drawing']['strokes']), 2)
         self.assertEqual(self.page.store.search('API')[0]['id'], self.page.current_note_id)
-
-    def test_lock_overlay_hides_and_unlocks_the_app(self):
-        self.window.lock_app()
-        self.app.processEvents()
-        self.assertTrue(self.window.lock_overlay.isVisible())
-        self.window.unlock_app()
-        self.app.processEvents()
-        self.assertFalse(self.window.lock_overlay.isVisible())
+        self.page.close_editor()
+        self.page.open_note(note['id'])
+        self.assertEqual(self.page.editor_stack.currentIndex(), 1)
 
     def test_new_note_does_not_copy_the_previous_note(self):
-        first = self.page.store.add_note('', 'First')
+        first = self.page.store.add_note('First')
         self.page.store.update_note(first['id'], body_html='<p>keep me</p>', tags=['one'])
-        self.page.refresh_filters()
-        self.page.notes.setCurrentRow(0)
+        self.page.open_note(first['id'])
         self.app.processEvents()
         self.page.new_note()
         self.app.processEvents()
@@ -192,28 +230,13 @@ class NotesPageTests(unittest.TestCase):
         self.assertEqual(self.page.store.note(self.page.current_note_id)['title'], '')
         self.assertEqual(self.page.store.note(self.page.current_note_id)['tags'], [])
 
-    def test_refresh_filters_keeps_the_current_note_folder(self):
-        self.page.store.add_folder('Work')
-        note = self.page.store.add_note('Work', 'Keep folder')
-        self.page.refresh_filters()
-        self.page.notes.setCurrentRow(0)
+    def test_lock_overlay_hides_and_unlocks_the_app(self):
+        self.window.lock_app()
         self.app.processEvents()
-        self.assertEqual(self.page.folder_combo.currentData(), 'Work')
-        self.page.refresh_filters()
+        self.assertTrue(self.window.lock_overlay.isVisible())
+        self.window.unlock_app()
         self.app.processEvents()
-        self.assertEqual(self.page.store.note(note['id'])['folder'], 'Work')
-
-    def test_folder_filter_and_pin_shortcut(self):
-        work = self.page.store.add_folder('Work')
-        note = self.page.store.add_note(work, 'Pinned plan')
-        self.page.store.update_note(note['id'], pinned=True)
-        self.page.refresh_filters()
-        index = next(i for i in range(self.page.folders.count())
-                     if self.page.folders.item(i).data(Qt.UserRole) == '__pinned__')
-        self.page.folders.setCurrentRow(index)
-        self.app.processEvents()
-        self.assertEqual(self.page.notes.count(), 1)
-        self.assertEqual(self.page.notes.item(0).data(Qt.UserRole), note['id'])
+        self.assertFalse(self.window.lock_overlay.isVisible())
 
 
 if __name__ == '__main__':

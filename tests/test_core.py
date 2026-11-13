@@ -181,7 +181,7 @@ class StoreTests(unittest.TestCase):
     def test_full_snapshot_restores_files_and_metadata(self):
         import hashlib
         item=self.add('snapshot.png');self.db.set_tags(item,['keep']);self.db.update(item,description='note',favorite=1)
-        NotesStore(self.root).add_note('Work','Snapshot note')
+        NotesStore(self.root).add_note('Snapshot note')
         collection=self.db.add_collection('Games','#5fd0c0');self.db.set_collection([item],collection)
         archive=self.root/'full-backup.zip';result=self.db.snapshot(archive)
         self.assertEqual(result['present'],1);self.assertTrue(archive.exists())

@@ -1,4 +1,4 @@
-"""Local notes store: rich text, drawings, folders, tags and search.
+"""Local notes store: rich text, drawings, tags and search.
 
 Notes are stored in a single JSON document with private permissions.  This is
 intentionally a convenience feature, not an encrypted vault; encryption can be
@@ -33,7 +33,7 @@ class NotesStore:
     @staticmethod
     def _empty():
         now = time.time()
-        return {'version': 1, 'notes': [], 'folders': [], 'created': now, 'updated': now}
+        return {'version': 2, 'notes': [], 'created': now, 'updated': now}
 
     def _load(self):
         if not self.path.exists():
@@ -43,10 +43,14 @@ class NotesStore:
             if not isinstance(value, dict):
                 raise ValueError('notes root must be an object')
             self.data = value
+            self.data.pop('folders', None)
+            self.data['version'] = 2
             self.data.setdefault('notes', [])
-            self.data.setdefault('folders', [])
             self.data.setdefault('created', time.time())
             self.data.setdefault('updated', time.time())
+            for note in self.data['notes']:
+                if isinstance(note, dict):
+                    note.pop('folder', None)
         except (OSError, UnicodeError, ValueError):
             self.recovered = True
             backup = self.path.with_name('notes.corrupt-' + time.strftime('%Y%m%d-%H%M%S') + '.json')
@@ -81,9 +85,6 @@ class NotesStore:
             except OSError: pass
             raise
 
-    def folders(self):
-        return sorted({str(name) for name in self.data.get('folders', []) if str(name).strip()}, key=str.casefold)
-
     def tags(self):
         values = {}
         for note in self.data.get('notes', []):
@@ -99,21 +100,10 @@ class NotesStore:
     def note(self, note_id):
         return next((note for note in self.data.get('notes', []) if note.get('id') == note_id), None)
 
-    def _ensure_folder(self, name):
-        name = ' '.join(str(name or '').split())
-        if not name:
-            return ''
-        folders = self.data.setdefault('folders', [])
-        existing = next((item for item in folders if item.casefold() == name.casefold()), None)
-        if existing:
-            return existing
-        folders.append(name)
-        return name
-
-    def add_note(self, folder='', title=''):
+    def add_note(self, title=''):
         now = time.time()
         note = {'id': uuid.uuid4().hex, 'title': str(title or ''), 'body_html': '',
-                'drawing': {'version': 1, 'strokes': []}, 'folder': self._ensure_folder(folder),
+                'drawing': {'version': 1, 'strokes': []},
                 'tags': [], 'pinned': False, 'created': now, 'updated': now}
         self.data.setdefault('notes', []).append(note)
         self.save()
@@ -123,7 +113,7 @@ class NotesStore:
         note = self.note(note_id)
         if note is None:
             raise NotesError('Заметка не найдена.')
-        allowed = {'title', 'body_html', 'drawing', 'folder', 'tags', 'pinned'}
+        allowed = {'title', 'body_html', 'drawing', 'tags', 'pinned'}
         for key, value in values.items():
             if key not in allowed:
                 continue
@@ -133,8 +123,6 @@ class NotesStore:
                 note[key] = str(value or '')
             elif key == 'drawing':
                 note[key] = value if isinstance(value, dict) else {'version': 1, 'strokes': []}
-            elif key == 'folder':
-                note[key] = self._ensure_folder(value)
             elif key == 'tags':
                 cleaned = []
                 seen = set()
@@ -158,46 +146,6 @@ class NotesStore:
         self.save()
         return True
 
-    def add_folder(self, name):
-        name = ' '.join(str(name or '').split())
-        if not name:
-            raise NotesError('Название папки не может быть пустым.')
-        if len(name) > 64:
-            raise NotesError('Название папки слишком длинное.')
-        if any(item.casefold() == name.casefold() for item in self.data.get('folders', [])):
-            raise NotesError('Такая папка уже есть.')
-        self.data.setdefault('folders', []).append(name)
-        self.save()
-        return name
-
-    def rename_folder(self, old, new):
-        new = ' '.join(str(new or '').split())
-        if not new:
-            raise NotesError('Название папки не может быть пустым.')
-        folders = self.data.get('folders', [])
-        if not any(item.casefold() == str(old).casefold() for item in folders):
-            raise NotesError('Папка не найдена.')
-        if any(item.casefold() == new.casefold() for item in folders if item.casefold() != str(old).casefold()):
-            raise NotesError('Такая папка уже есть.')
-        self.data['folders'] = [new if item.casefold() == str(old).casefold() else item for item in folders]
-        for note in self.data.get('notes', []):
-            if str(note.get('folder', '')).casefold() == str(old).casefold():
-                note['folder'] = new
-        self.save()
-        return new
-
-    def delete_folder(self, name):
-        folders = self.data.get('folders', [])
-        kept = [item for item in folders if item.casefold() != str(name).casefold()]
-        if len(kept) == len(folders):
-            return False
-        self.data['folders'] = kept
-        for note in self.data.get('notes', []):
-            if str(note.get('folder', '')).casefold() == str(name).casefold():
-                note['folder'] = ''
-        self.save()
-        return True
-
     @staticmethod
     def note_text(note):
         source = re.sub(r'<(style|head|script)\b.*?</\1>', ' ', str(note.get('body_html', '')), flags=re.S | re.I)
@@ -206,14 +154,17 @@ class NotesStore:
         for stroke in drawing.get('strokes', []):
             if stroke.get('kind') == 'text':
                 text += ' ' + str(stroke.get('text', ''))
-        return ' '.join(text.split())
+        text = ' '.join(text.split())
+        return re.sub(r'\s+([,.;:!?])', r'\1', text)
 
-    def search(self, query='', folder=None, tag=None, pinned_only=False):
+    @staticmethod
+    def drawing_count(note):
+        return len((note.get('drawing') or {}).get('strokes') or [])
+
+    def search(self, query='', tag=None, pinned_only=False):
         terms = [term for term in str(query or '').casefold().split() if term]
         results = []
         for note in self.data.get('notes', []):
-            if folder is not None and str(note.get('folder', '')) != str(folder):
-                continue
             if pinned_only and not note.get('pinned'):
                 continue
             if tag and not any(str(item).casefold() == str(tag).casefold() for item in note.get('tags', [])):
