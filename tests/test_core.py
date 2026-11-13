@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from framedock.core import Config,Library,Gesture,load_image,backup_database,restore_snapshot
+from framedock.notes import NotesStore
 from framedock.discord_api import DiscordError, NetworkWorker
 from framedock.i18n import file_count,set_language
 
@@ -180,6 +181,7 @@ class StoreTests(unittest.TestCase):
     def test_full_snapshot_restores_files_and_metadata(self):
         import hashlib
         item=self.add('snapshot.png');self.db.set_tags(item,['keep']);self.db.update(item,description='note',favorite=1)
+        NotesStore(self.root).add_note('Work','Snapshot note')
         collection=self.db.add_collection('Games','#5fd0c0');self.db.set_collection([item],collection)
         archive=self.root/'full-backup.zip';result=self.db.snapshot(archive)
         self.assertEqual(result['present'],1);self.assertTrue(archive.exists())
@@ -189,6 +191,8 @@ class StoreTests(unittest.TestCase):
         self.assertIsNotNone(row);self.assertEqual(row['description'],'note');self.assertEqual(row['favorite'],1)
         self.assertEqual(row['tags'],['keep']);self.assertTrue(Path(row['path']).exists())
         self.assertEqual(hashlib.sha256(Path(row['path']).read_bytes()).hexdigest(),hashlib.sha256((self.root/'snapshot.png').read_bytes()).hexdigest())
+        notes=json.loads((destination/'notes.json').read_text(encoding='utf-8'))
+        self.assertEqual(notes['notes'][0]['title'],'Snapshot note')
         restored.close()
     def test_duplicate_groups_use_exact_file_bytes(self):
         paths=[]

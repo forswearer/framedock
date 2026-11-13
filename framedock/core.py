@@ -237,6 +237,11 @@ def restore_snapshot(archive, destination, progress=None):
             with bundle.open(database_info['file']) as handle:
                 if database_info.get('sha256') and _stream_digest(handle) != database_info['sha256']:
                     raise ValueError('Проверка SHA-256 базы не прошла.')
+        notes_info = manifest.get('notes') or {}
+        if notes_info.get('file') in bundle.namelist():
+            with bundle.open(notes_info['file']) as handle:
+                if notes_info.get('sha256') and _stream_digest(handle) != notes_info['sha256']:
+                    raise ValueError('Проверка SHA-256 файла заметок не прошла.')
         files = manifest.get('files') or []
         for index, entry in enumerate(files):
             name = entry.get('snapshot')
@@ -264,6 +269,9 @@ def restore_snapshot(archive, destination, progress=None):
                     values = {}
                 values['capture_dir'] = str(photos)
                 atomic_json(destination / 'settings.json', values)
+            if (temporary / 'notes.json').exists():
+                shutil.copy2(temporary / 'notes.json', destination / 'notes.json')
+                os.chmod(destination / 'notes.json', 0o600)
             restored = 0
             for entry in files:
                 source = temporary / entry['snapshot']
@@ -545,11 +553,19 @@ class Library:
                 if progress: progress(index + 1, len(rows), row['name'])
             settings = self.path.parent / 'settings.json'
             if settings.exists(): shutil.copy2(settings, temporary / 'settings.json')
+            notes = self.path.parent / 'notes.json'
+            notes_info = None
+            if notes.exists():
+                shutil.copy2(notes, temporary / 'notes.json')
+                os.chmod(temporary / 'notes.json', 0o600)
+                notes_info = {'file': 'notes.json', 'sha256': _file_digest(notes),
+                              'size': notes.stat().st_size}
             manifest = {'app': 'FrameDock', 'version': __import__('framedock').__version__,
                         'created': time.time(), 'images': len(rows), 'present': len(entries),
                         'missing': missing, 'bytes': size, 'files': entries,
                         'database': {'file': 'library.sqlite3', 'sha256': _file_digest(database),
-                                     'size': database.stat().st_size}}
+                                     'size': database.stat().st_size},
+                        'notes': notes_info}
             (temporary / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
             os.chmod(temporary / 'manifest.json', 0o600)
             temporary_zip = destination.with_name('.' + destination.name + '.part')
@@ -557,6 +573,7 @@ class Library:
                 with zipfile.ZipFile(temporary_zip, 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as bundle:
                     bundle.write(database, 'library.sqlite3')
                     if (temporary / 'settings.json').exists(): bundle.write(temporary / 'settings.json', 'settings.json')
+                    if (temporary / 'notes.json').exists(): bundle.write(temporary / 'notes.json', 'notes.json')
                     for entry in entries:
                         bundle.write(temporary / entry['snapshot'], entry['snapshot'], compress_type=zipfile.ZIP_STORED)
                     bundle.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2))

@@ -1,6 +1,6 @@
 {
-  "version": "2.11.0",
-  "measured": "2026-11-07",
+  "version": "2.12.0",
+  "measured": "2026-11-13",
   "environment": {
     "os": "Fedora 44 KDE / Wayland",
     "cpu": "AMD Ryzen 5 5600H",
@@ -20,23 +20,54 @@
   },
   "gallery": {
     "scale_1": {
-      "hot_repaint_ms": {"median": 2.5, "p90": 2.9, "max": 3.1},
-      "continuous_scroll_ms": {"median": 4.3, "p90": 5.5, "max": 9.4}
+      "hot_repaint_ms": {
+        "median": 2.5,
+        "p90": 2.9,
+        "max": 3.1
+      },
+      "continuous_scroll_ms": {
+        "median": 4.3,
+        "p90": 5.5,
+        "max": 9.4
+      }
     },
     "scale_2": {
-      "hot_repaint_ms": {"median": 9.8, "p90": 12.0, "max": 12.4},
-      "continuous_scroll_ms": {"median": 8.2, "p90": 10.2, "max": 17.4}
+      "hot_repaint_ms": {
+        "median": 9.8,
+        "p90": 12.0,
+        "max": 12.4
+      },
+      "continuous_scroll_ms": {
+        "median": 8.2,
+        "p90": 10.2,
+        "max": 17.4
+      }
     }
   },
   "startup": {
-    "scale_1": {"first_frame_ms": 127, "visible_thumbnails_ready_ms": 250},
-    "scale_2": {"first_frame_ms": 145, "visible_thumbnails_ready_ms": 250}
+    "scale_1": {
+      "first_frame_ms": 127,
+      "visible_thumbnails_ready_ms": 250
+    },
+    "scale_2": {
+      "first_frame_ms": 145,
+      "visible_thumbnails_ready_ms": 250
+    }
   },
   "memory": {
-    "rss_after_browsing_mib": {"scale_1": 151, "scale_2": 225}
+    "rss_after_browsing_mib": {
+      "scale_1": 151,
+      "scale_2": 225
+    }
   },
   "library_operations": {
-    "refresh_with_tags_ms": {"median": 11.5, "range": [11.3, 15.4]},
+    "refresh_with_tags_ms": {
+      "median": 11.5,
+      "range": [
+        11.3,
+        15.4
+      ]
+    },
     "duplicate_sha256_ms": 4.7,
     "storage_stats_ms": 2.7,
     "duplicate_groups_found": 0,
@@ -57,9 +88,18 @@
     "images": 30,
     "recognized": 30,
     "total_ms": 7583,
-    "per_image_ms": {"median": 250, "p90": 262, "min": 232, "max": 321},
+    "per_image_ms": {
+      "median": 250,
+      "p90": 262,
+      "min": 232,
+      "max": 321
+    },
     "search_1000_rows_ms": {
-      "all_rows_match": {"framedock": 8.82, "invoice": 8.64, "two_terms": 10.52},
+      "all_rows_match": {
+        "framedock": 8.82,
+        "invoice": 8.64,
+        "two_terms": 10.52
+      },
       "unique_term": 2.06
     },
     "ocr_stats_ms": 1.94,
@@ -68,8 +108,14 @@
     "real_screenshots": {
       "images": 12,
       "recognized": 12,
-      "per_image_ms": {"median": 849, "p90": 968},
-      "characters_range": [419, 1504]
+      "per_image_ms": {
+        "median": 849,
+        "p90": 968
+      },
+      "characters_range": [
+        419,
+        1504
+      ]
     },
     "batch_size": 4,
     "batch_gap_ms": 350,
@@ -79,14 +125,26 @@
     "environment": "synthetic 960x600 images, 180 day headers, 1180 grid items",
     "scale_1": {
       "first_frame_ms": 182,
-      "hot_repaint_ms": {"median": 2.6, "p90": 3.6},
-      "continuous_scroll_ms": {"median": 6.6, "p90": 8.0},
+      "hot_repaint_ms": {
+        "median": 2.6,
+        "p90": 3.6
+      },
+      "continuous_scroll_ms": {
+        "median": 6.6,
+        "p90": 8.0
+      },
       "rss_mib": 163
     },
     "scale_2": {
       "first_frame_ms": 209,
-      "hot_repaint_ms": {"median": 5.3, "p90": 6.2},
-      "continuous_scroll_ms": {"median": 9.6, "p90": 12.0},
+      "hot_repaint_ms": {
+        "median": 5.3,
+        "p90": 6.2
+      },
+      "continuous_scroll_ms": {
+        "median": 9.6,
+        "p90": 12.0
+      },
       "rss_mib": 272
     }
   },
@@ -105,12 +163,13 @@
     "repeat_seconds": 9.0
   },
   "full_snapshot_live": {
-    "files": 746,
-    "bytes": 1068029956,
+    "files": 752,
+    "bytes": 1080098948,
     "missing": 0,
-    "restored_files": 746,
+    "restored_files": 752,
     "restored_collections": 20,
-    "restored_ocr_texts": 595
+    "restored_ocr_texts": 747,
+    "includes_notes": true
   },
   "ui_operations": {
     "pixmap_cache_mib": 32,
@@ -120,8 +179,33 @@
     "editor": true
   },
   "comparison": {
-    "stage_4_1_grouped_hot_repaint_scale_1": {"median": 2.8, "p90": 4.5},
-    "stage_4_1_grouped_scroll_scale_1": {"median": 3.0, "p90": 5.4},
+    "stage_4_1_grouped_hot_repaint_scale_1": {
+      "median": 2.8,
+      "p90": 4.5
+    },
+    "stage_4_1_grouped_scroll_scale_1": {
+      "median": 3.0,
+      "p90": 5.4
+    },
     "note": "Earlier gallery measurements used a different scroll sampling method (repaint() versus viewport grab()), so absolute values differ slightly."
+  },
+  "notes": {
+    "notes": 300,
+    "json_bytes": 758902,
+    "create_with_save_ms": {
+      "total": 497.5,
+      "per_note": 1.66
+    },
+    "update_with_save_ms": {
+      "total": 1325.0,
+      "per_note": 4.42,
+      "body_bytes": 2800
+    },
+    "search_ms": {
+      "total": 188.5,
+      "per_search": 3.77
+    },
+    "autosave_delay_ms": 700,
+    "storage": "notes.json, mode 0600"
   }
 }

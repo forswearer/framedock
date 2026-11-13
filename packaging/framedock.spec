@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.11.0
+Version:        2.12.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with Discord delivery and OCR search
 License:        Proprietary
@@ -55,6 +55,12 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Fri Nov 13 2026 FrameDock <framedock@localhost> - 2.12.0-1
+- Add a separate notes workspace with rich text, checklists, tables and code blocks.
+- Add an infinite pan/zoom canvas with pen, shapes, arrows, text and eraser.
+- Add folders, tags, pinned notes and full-text search with autosave.
+- Include notes.json in full snapshots and quick lock the whole app.
+
 * Sun Nov 09 2026 FrameDock <framedock@localhost> - 2.11.0-1
 - Fix pixelation and add an opaque redaction tool.
 - Add verified full snapshots (database + photos) and restore.

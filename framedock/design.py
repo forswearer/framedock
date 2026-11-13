@@ -51,6 +51,13 @@ PATHS={
  'pixelate':'<path d="M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z"/>',
  'text':'<path d="M5 6h14M12 6v13M8 19h8"/>',
  'star':'<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.9 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/>',
+ 'note':'<path d="M6 3h9l3 3v15H6z"/><path d="M15 3v4h4M9 11h6M9 15h6M9 19h4"/>',
+ 'lock':'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/>',
+ 'unlock':'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 017-2"/>',
+ 'pin':'<path d="M9 3h6l-1 7 4 3v2H6v-2l4-3zM12 15v6"/>',
+ 'pen':'<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 5l3 3"/>',
+ 'eraser':'<path d="M4 16l8-8 5 5-5 5H7z"/><path d="M9 21h11"/>',
+ 'hand':'<path d="M8 12V6a2 2 0 014 0v5-7a2 2 0 014 0v7-5a2 2 0 014 0v9a6 6 0 01-6 6h-2a6 6 0 01-6-6v-4a2 2 0 014 0z"/>',
  'external':'<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4"/>',
 }
 

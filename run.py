@@ -18,7 +18,7 @@ parser.add_argument('--snapshot',metavar='ZIP',help='create a full verified libr
 parser.add_argument('--restore',nargs=2,metavar=('ARCHIVE','DESTINATION'),help='verify and restore a full snapshot into a new empty directory')
 parser.add_argument('--migrate',metavar='DISCORD_FOLDER',help='import an old local Discord folder')
 parser.add_argument('--render',metavar='PNG',help='render the UI without starting network or device services')
-parser.add_argument('--page',choices=['gallery','headset','themes','settings'],default='gallery')
+parser.add_argument('--page',choices=['gallery','notes','headset','themes','settings'],default='gallery')
 parser.add_argument('--refresh',action='store_true',help='refresh the running instance')
 parser.add_argument('--ocr',action='store_true',help='index text in screenshots and exit')
 parser.add_argument('--ocr-reindex',action='store_true',help='clear and rebuild the screenshot text index, then exit')

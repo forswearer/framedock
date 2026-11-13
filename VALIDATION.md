@@ -1,37 +1,38 @@
-# Validation — FrameDock 2.11.0
+# Validation — FrameDock 2.12.0
 
 Environment: Fedora 44 KDE session, Python 3.14, Qt/PySide6 6.11.2, Tesseract 5.5.4.
 
 ## Automated checks
 
-- **76/76 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
-- The suite covers SQLite storage and migrations, queue recovery, Discord transport and retry classification, import deduplication, tags and collections, OCR indexing/search, notes and UI behavior, favorites, selection mode, the editor, duplicate cleanup, database backups and full snapshot/restore.
+- **91/91 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
+- The suite covers SQLite storage and migrations, queue recovery, Discord transport and retry classification, import deduplication, tags and collections, OCR indexing/search, notes and UI behavior, favorites, selection mode, the editor, duplicate cleanup, database backups and full snapshot/restore. The notes suite covers JSON persistence, permissions, corrupt-file recovery, search, folders, tags, pinning, checklists, canvas zoom and the app lock.
 - `./check.sh` runs `py_compile`, the full suite against a private temporary home, shell syntax checks and desktop-entry validation.
 
 ## Functional checks
 
-- **Library:** 746 records, 20 collections, 426 Discord-imported images, 317 Local photos, 3 new unsorted captures.
+- **Library:** 752 records (63 in Trash), 20 collections, 426 Discord-imported images and 326 imported/local screenshots.
 - **Search:** filename, title, notes, tags and OCR text are matched case-insensitively, including Cyrillic.
-- **OCR:** 684/684 non-trash images indexed; 595 contain recognized text.
+- **OCR:** 689/689 non-trash images indexed; 747 text rows stored.
 - **Collections:** local tabs, colors, counts, rename/delete, bulk move and context-menu move work without Discord.
 - **Inspector:** permanent panel, single/multi states, favorite, notes autosave, tags, copy text and original Discord link.
 - **Editor:** rectangle, arrow, text, pixelation and opaque redaction; originals are never modified. Pixel-level checks confirm that redaction leaves no original pixels in the masked area.
 - **Duplicate cleanup:** metadata is merged into the kept image and older files move to Trash instead of being deleted immediately.
 - **Backups:** daily database backups, verified pre-upgrade backups and full snapshots containing SQLite, original files and a SHA-256 manifest.
-- **Restore:** a full snapshot was restored into a clean directory with matching file count, collections and OCR text.
+- **Restore:** a full snapshot was restored into a clean directory with matching file count, collections and OCR text; `notes.json` is included and verified.
+- **Notes:** rich text, checklists, tables, code blocks, folders, tags, pinning, full-text search and the infinite canvas were exercised offscreen; autosave, lock/unlock and reopen persistence pass.
 - **Security:** data root `0700`; database, settings, token and backups `0600`; cache directories `0700`; local-only IPC socket; Discord CDN allow-list and redirect validation.
 
 ## Performance
 
-The current gallery and OCR measurements are recorded in `PERFORMANCE.md` and `performance.json`. The 272-image library runs at about 2.5 ms hot repaint and 4.3 ms scrolling at scale 1; the 1000-image library opens in about 182 ms with bounded memory. These are offscreen laboratory measurements, not a substitute for a live compositor test.
+The current gallery, notes and OCR measurements are recorded in `PERFORMANCE.md` and `performance.json`. The 272-image library runs at about 2.5 ms hot repaint and 4.3 ms scrolling at scale 1; the 1000-image library opens in about 182 ms with bounded memory. These are offscreen laboratory measurements, not a substitute for a live compositor test.
 
 ## Release install
 
-- Source directory and installed application are the same tree; the running application reports **2.11.0**.
-- `python3 run.py --version` and `--diagnostics` report 2.11.0; `--refresh` reaches the live local socket.
+- Source directory and installed application are the same tree; the running application reports **2.12.0**.
+- `python3 run.py --version` and `--diagnostics` report 2.12.0; `--refresh` reaches the live local socket.
 - `PRAGMA quick_check` returns `ok`.
-- A verified full snapshot is stored at `~/Desktop/FrameDock/Backups/full-2026-11-09.zip`: 746 files, 1.02 GB, no missing files. Restore was tested into a clean directory with matching metadata and OCR text.
-- RPM: `dist/framedock-2.11.0-1.fc44.noarch.rpm`.
+- A verified full snapshot is stored at `~/Desktop/FrameDock/Backups/full-2026-11-13.zip`: 752 files, 1.08 GB, no missing files, plus `notes.json`. Restore was tested into a clean directory with 752 files, 20 collections, 747 OCR text rows and matching notes.
+- RPM: `dist/framedock-2.12.0-1.fc44.noarch.rpm`.
 
 ## Known limitations
 

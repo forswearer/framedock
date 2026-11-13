@@ -15,6 +15,7 @@ from . import __version__
 from .core import Config, Library, APP_ID, IMAGE_EXT, load_image, clean_tag_names, COLLECTION_COLORS, restore_snapshot
 from .discord_api import Discord, NetworkWorker, DiscordImportWorker
 from .editor import EditorDialog
+from .notes_ui import NotesPage
 from .i18n import LANGUAGES, get_language, set_language, tr, trf, file_count
 from .linux import Capture, Shortcuts, Headset
 
@@ -456,13 +457,14 @@ class Window(QMainWindow):
         self.root=Backdrop(self);self.setCentralWidget(self.root);layout=QHBoxLayout(self.root);layout.setContentsMargins(16,16,24,16);layout.setSpacing(26)
         rail=QFrame();rail.setObjectName('rail');rail.setFixedWidth(70);nav=QVBoxLayout(rail);nav.setContentsMargins(10,18,10,14);nav.setSpacing(12)
         nav.addWidget(self.icon_button('camera',tr('Сохранить экран'),lambda:self.take('capture'),48,'hero'));nav.addSpacing(26)
-        for key,name,g in [('gallery','Снимки','grid'),('headset','Наушники','headset'),('themes','Темы','palette')]:
+        for key,name,g in [('gallery','Снимки','grid'),('notes','Заметки','note'),('headset','Наушники','headset'),('themes','Темы','palette')]:
             b=self.icon_button(g,tr(name),lambda checked=False,k=key:self.show_page(k),48,'railButton');b.setCheckable(True);nav.addWidget(b);self.nav_buttons[key]=b
         nav.addStretch()
+        nav.addWidget(self.icon_button('lock',tr('Заблокировать'),self.lock_app,48,'railButton'))
         b=self.icon_button('settings',tr('Настройки'),lambda:self.show_page('settings'),48,'railButton');b.setCheckable(True);self.nav_buttons['settings']=b;nav.addWidget(b)
         nav.addWidget(self.icon_button('restart',tr('Перезапустить'),self.restart,48,'railButton'));layout.addWidget(rail)
         self.stack=QStackedWidget();layout.addWidget(self.stack,1);self.pages={}
-        self.make_gallery();self.make_headset();self.make_themes();self.make_settings()
+        self.make_gallery();self.make_notes();self.make_headset();self.make_themes();self.make_settings()
         self.rebuild_collection_buttons()
         self.network_badge.setVisible(services)
         if services:self.set_network_badge('Подключение…','busy')
@@ -512,6 +514,7 @@ class Window(QMainWindow):
         QApplication.instance().setStyleSheet(f'''
         QWidget {{ color:{c['text']}; font-family:"Inter","Noto Sans"; font-size:14px; }}
         QMainWindow,QDialog {{ background:{c['bg']}; }}
+        QWidget#lockOverlay {{ background:{c['bg']}; }}
         QFrame#rail {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:23px; }}
         QFrame#inspector,QFrame#section {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:19px; }}
         QFrame#emptyIcon {{ background:{c['soft']}; border:0; border-radius:36px; }}
@@ -558,6 +561,16 @@ class Window(QMainWindow):
         QLineEdit:hover,QPlainTextEdit:hover,QComboBox:hover,QSpinBox:hover {{ border-color:{c['line']}; }}
         QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus {{ border-color:{c['accent']}; }}
         QLineEdit:disabled,QComboBox:disabled,QSpinBox:disabled {{ color:{c['muted']}; }}
+        QTextEdit {{ background:{c['input']}; color:{c['text']}; border:1px solid {c['line_soft']}; border-radius:12px; padding:12px; selection-background-color:{c['accent']}; selection-color:{c['ink']}; }}
+        QTextEdit:focus {{ border-color:{c['line']}; }}
+        QToolButton#noteTool {{ padding:0; border-radius:8px; font-size:13px; font-weight:600; }}
+        QToolButton#noteTool:hover {{ background:{c['card']}; }}
+        QToolButton#noteTool:checked {{ background:{c['soft']}; border-color:{c['accent']}; color:{c['accent']}; }}
+        QToolButton#noteSwatch {{ padding:0; border-radius:12px; }}
+        QTabWidget::pane {{ border:1px solid {c['line']}; border-radius:12px; top:-1px; background:{c['input']}; }}
+        QTabBar::tab {{ background:transparent; color:{c['muted']}; border:1px solid transparent; border-bottom:0; padding:7px 18px; border-top-left-radius:9px; border-top-right-radius:9px; }}
+        QTabBar::tab:selected {{ background:{c['input']}; color:{c['text']}; border-color:{c['line']}; }}
+        QTabBar::tab:hover {{ color:{c['text']}; }}
         QComboBox {{ padding-right:32px; }}
         QComboBox::drop-down {{ border:0; width:30px; }}
         {combo_arrow}
@@ -595,6 +608,8 @@ class Window(QMainWindow):
         if getattr(self,'tray',None):self.tray.setIcon(icon())
         if getattr(self,'empty',None):self.empty.refresh_icon()
         if getattr(self,'drop_overlay',None):self.drop_overlay.restyle(c)
+        if getattr(self,'notes_page',None):self.notes_page.apply_theme(c)
+        if getattr(self,'lock_overlay_icon',None):self.lock_overlay_icon.setPixmap(glyph('lock',c['accent'],46).pixmap(46,46))
         self.root.update();self.grid.viewport().update()
     def chevron_asset(self,color,direction):
         directory=self.config.root/'cache'/'ui'
@@ -1060,6 +1075,24 @@ class Window(QMainWindow):
         wrapper=QWidget();wrapper_layout=QVBoxLayout(wrapper);wrapper_layout.setContentsMargins(0,0,0,0);wrapper_layout.addWidget(self.inspector_stack);wrapper_layout.addStretch()
         self.inspector=QScrollArea();self.inspector.setWidgetResizable(True);self.inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.inspector.setFixedWidth(320);self.inspector.setWidget(wrapper);body.addWidget(self.inspector)
         v.addWidget(self.gallery_body,1);self.add_page('gallery',page)
+    def make_notes(self):
+        self.notes_page=NotesPage(self.config,self)
+        self.notes_page.lock_requested.connect(self.lock_app)
+        self.add_page('notes',self.notes_page)
+        self._make_lock_overlay()
+    def _make_lock_overlay(self):
+        overlay=QWidget(self);overlay.setObjectName('lockOverlay');overlay.hide()
+        outer=QVBoxLayout(overlay);outer.setContentsMargins(30,30,30,30);outer.setAlignment(Qt.AlignCenter)
+        frame=QFrame();frame.setObjectName('section');frame.setMaximumWidth(430);panel=QVBoxLayout(frame);panel.setContentsMargins(28,26,28,26);panel.setSpacing(12)
+        icon=QLabel();icon.setPixmap(glyph('lock',self.colors['accent'],46).pixmap(46,46));icon.setAlignment(Qt.AlignCenter);panel.addWidget(icon);self.lock_overlay_icon=icon
+        title=label(tr('Приложение заблокировано'),'cardtitle');title.setAlignment(Qt.AlignCenter);panel.addWidget(title)
+        hint=label(tr('Нажми «Разблокировать», чтобы вернуться к фото и заметкам.'),'sectionhint');hint.setAlignment(Qt.AlignCenter);panel.addWidget(hint)
+        row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Разблокировать'),self.unlock_app,True));row.addStretch();panel.addLayout(row)
+        outer.addWidget(frame);self.lock_overlay=overlay
+    def lock_app(self):
+        self.notes_page.save_on_exit();self.lock_overlay.setGeometry(self.rect());self.lock_overlay.show();self.lock_overlay.raise_()
+    def unlock_app(self):
+        self.lock_overlay.hide()
     def form_page(self,key,title,subtitle=''):
         page=QWidget();outer=QVBoxLayout(page);outer.setContentsMargins(0,10,0,0);outer.setSpacing(22);outer.addWidget(label(title,'title'))
         scroll=QScrollArea();scroll.setWidgetResizable(True);inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(0,0,8,12);layout.setSpacing(18)
@@ -1466,7 +1499,7 @@ class Window(QMainWindow):
             selected=previous or self.config.get('quick_channel');combo.setCurrentIndex(max(0,combo.findData(selected)));combo.blockSignals(False)
     def show_page(self,key):
         if key=='connections':key='settings'
-        self.flush_metadata();self.stack.setCurrentIndex(self.pages[key]);self.setWindowTitle(tr({'gallery':'Снимки','headset':'Наушники','themes':'Темы','settings':'Настройки'}[key]))
+        self.flush_metadata();self.stack.setCurrentIndex(self.pages[key]);self.setWindowTitle(tr({'gallery':'Снимки','notes':'Заметки','headset':'Наушники','themes':'Темы','settings':'Настройки'}[key]))
         for k,b in self.nav_buttons.items():b.setChecked(k==key)
         self.apply_theme()
     def show_gallery(self,key):
@@ -1745,6 +1778,10 @@ class Window(QMainWindow):
         QPixmapCache.clear();self.scaled_thumbnails.clear();super().hideEvent(event)
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Escape:
+            if self.stack.currentIndex()==self.pages.get('notes'):
+                if self.notes_page.search.text():self.notes_page.search.clear()
+                else:super().keyPressEvent(event)
+                return
             if self.search.text():self.search.clear()
             elif self.selected:self.grid.clearSelection()
             else:super().keyPressEvent(event)
@@ -1770,6 +1807,8 @@ class Window(QMainWindow):
             shortcut=QShortcut(QKeySequence(sequence),self);shortcut.setContext(Qt.WindowShortcut);shortcut.activated.connect(callback);return shortcut
         self.shortcut_objects=[bind('Ctrl+F',self.focus_search),bind('Ctrl+R',self.refresh_library)]
     def focus_search(self):
+        if self.stack.currentIndex()==self.pages.get('notes'):
+            self.notes_page.search.setFocus(Qt.ShortcutFocusReason);self.notes_page.search.selectAll();return
         self.show_gallery(self.current_filter);self.search.setFocus(Qt.ShortcutFocusReason);self.search.selectAll()
     def hide_toast(self):
         animation=QPropertyAnimation(self.toast_effect,b'opacity',self);animation.setDuration(150);animation.setStartValue(self.toast_effect.opacity())
@@ -1826,6 +1865,7 @@ class Window(QMainWindow):
         self.tray.activated.connect(lambda reason:self.bring_forward() if reason==QSystemTrayIcon.Trigger else None)
     def restart(self):self._restart_requested=True;self.quit()
     def quit(self):
+        if getattr(self,'notes_page',None):self.notes_page.save_on_exit()
         self.flush_metadata();self.save_geometry();self.timer.stop();self._closing_thumbnails=True;self.thumbnail_pool.clear()
         if getattr(self,'discord_import_worker',None) and self.discord_import_worker.isRunning():
             self.discord_import_worker.stop()
