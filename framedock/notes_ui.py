@@ -462,8 +462,6 @@ class InfiniteCanvas(QWidget):
 
 
 class NotesPage(QWidget):
-    lock_requested = Signal()
-
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
@@ -507,8 +505,6 @@ class NotesPage(QWidget):
         header.addWidget(self.search)
         self.new_note_button = _button(tr('Новая заметка'), self.new_note, True)
         header.addWidget(self.new_note_button)
-        self.home_lock = _tool('', tr('Заблокировать'), self.lock_requested.emit, icon='lock')
-        header.addWidget(self.home_lock)
         layout.addLayout(header)
 
         self.filters_scroll = QScrollArea()

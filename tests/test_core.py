@@ -276,9 +276,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.get('capture_scope'),'fullscreen')
         self.assertEqual(config.get('channels'),[{'id':'1','name':'a'}])
         self.assertEqual(config.get('shortcuts')['capture'],'F9')
-        self.assertEqual(config.get('shortcuts')['region'],'Shift+F10')
+        self.assertEqual(config.get('shortcuts')['region'],'F9')
         self.assertEqual(config.get('accent_override'),'')
         self.assertEqual(config.get('double_interval'),600)
+    def test_old_shortcut_defaults_are_migrated(self):
+        (self.root/'settings.json').write_text(json.dumps({'shortcuts':{
+            'capture':'F10','region':'Shift+F10','review':'Ctrl+F10','quick':'Ctrl+Shift+F10'}}),encoding='utf-8')
+        config=Config(self.root)
+        shortcuts=config.get('shortcuts')
+        self.assertEqual(shortcuts['capture'],'F10')
+        self.assertEqual(shortcuts['capture_shift'],'Shift+F10')
+        self.assertEqual(shortcuts['capture_ctrl'],'Ctrl+F10')
+        self.assertEqual(shortcuts['region'],'F9')
+        self.assertEqual(shortcuts['review'],'F8')
+        self.assertEqual(shortcuts['quick'],'F7')
+        self.assertEqual(shortcuts['clipboard'],'Ctrl+Alt+F10')
     def test_language_round_trip(self):
         config=Config(self.root);config.save(language='ru')
         self.assertEqual(Config(self.root).get('language'),'ru')

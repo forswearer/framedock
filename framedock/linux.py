@@ -13,32 +13,115 @@ from .i18n import tr
 class Capture(QObject):
     finished=Signal(str, bool)
     error=Signal(str)
+    file_ready=Signal(str)
+    kwin_failed=Signal()
     def __init__(self,config,library):
         super().__init__(); self.config=config; self.library=library; self.process=None
+        self._busy=False; self.mode='capture'; self.review=False
+        self.target=None; self.temp=None
+        self.file_ready.connect(self._finish_file)
+        self.kwin_failed.connect(self._fallback)
+    @property
+    def busy(self):
+        return self._busy or self.process is not None
     def take(self,mode='capture'):
-        if self.process is not None:
+        if self.busy:
             self.error.emit('Предыдущий захват ещё не завершён.'); return
         import uuid
         folder=self.config.captures/QDateTime.currentDateTime().toString('yyyy-MM-dd')
         folder.mkdir(parents=True,exist_ok=True)
         self.target=folder/('Кадр_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
         self.temp=self.target.with_name('.'+self.target.name)
-        self.review=mode=='review'
-        self.mode=mode
-        option='--region' if mode=='region' else '--'+self.config.get('capture_scope','fullscreen')
+        self.review=mode=='review'; self.mode=mode; self._busy=True
+        if mode=='region':
+            self._start_spectacle(); return
+        import threading
+        threading.Thread(target=self._kwin_worker,args=(mode,),daemon=True).start()
+    def _kwin_worker(self,mode):
+        """Capture through KWin's ScreenShot2 API: no Spectacle process startup."""
+        try:
+            from PySide6.QtGui import QImageWriter
+            image=self._kwin_image(mode)
+            if image is None or image.isNull(): raise RuntimeError('empty image')
+            writer=QImageWriter(str(self.temp),b'png'); writer.setQuality(85)
+            if not writer.write(image): raise RuntimeError('save failed')
+        except Exception:
+            self.kwin_failed.emit(); return
+        self.file_ready.emit(str(self.temp))
+    def _kwin_image(self,mode):
+        import dbus, os
+        from PySide6.QtGui import QImage
+        bus=dbus.SessionBus()
+        obj=bus.get_object('org.kde.KWin','/org/kde/KWin/ScreenShot2')
+        iface=dbus.Interface(obj,'org.kde.KWin.ScreenShot2')
+        options={'include-cursor':dbus.Boolean(False),'native-resolution':dbus.Boolean(True)}
+        scope=self.config.get('capture_scope','fullscreen') if mode!='region' else 'fullscreen'
+        read_fd,write_fd=os.pipe()
+        try:
+            if scope=='current':
+                results=iface.CaptureActiveScreen(options,dbus.types.UnixFd(write_fd),timeout=5)
+            elif scope=='activewindow':
+                results=iface.CaptureActiveWindow(options,dbus.types.UnixFd(write_fd),timeout=5)
+            else:
+                results=iface.CaptureWorkspace(options,dbus.types.UnixFd(write_fd),timeout=5)
+        finally:
+            try: os.close(write_fd)
+            except OSError: pass
+        try:
+            if str(results.get('type',''))!='raw': raise RuntimeError('not a raw image')
+            width=int(results.get('width',0)); height=int(results.get('height',0))
+            stride=int(results.get('stride',width*4)); code=int(results.get('format',0))
+            formats={
+                4:QImage.Format_RGB32, 5:QImage.Format_ARGB32,
+                6:QImage.Format_ARGB32_Premultiplied, 13:QImage.Format_RGB888,
+                16:QImage.Format_RGBX8888, 17:QImage.Format_RGBA8888,
+                18:QImage.Format_RGBA8888_Premultiplied,
+            }
+            if not width or not height or code not in formats:
+                raise RuntimeError('unsupported image format')
+            chunks=[]; deadline=time.monotonic()+5
+            while True:
+                remaining=max(0,deadline-time.monotonic())
+                ready,_,_=select.select([read_fd],[],[],remaining)
+                if not ready: raise RuntimeError('image read timed out')
+                chunk=os.read(read_fd,1<<20)
+                if not chunk: break
+                chunks.append(chunk)
+            data=b''.join(chunks)
+            if len(data)<stride*height: raise RuntimeError('short image data')
+            return QImage(data,width,height,stride,formats[code]).copy()
+        finally:
+            try: os.close(read_fd)
+            except OSError: pass
+    def _fallback(self):
+        if self.process is None:
+            self._start_spectacle()
+    def _start_spectacle(self):
+        option='--region' if self.mode=='region' else '--'+self.config.get('capture_scope','fullscreen')
         self.process=QProcess(self)
         self.process.setProgram('spectacle')
         self.process.setArguments(['--background','--nonotify',option,'--output',str(self.temp)])
         self.process.finished.connect(self._done)
         self.process.errorOccurred.connect(self._failed)
         self.process.start()
+    def _finish_file(self,path):
+        if not self._busy: return
+        self._busy=False
+        try:
+            Path(path).replace(self.target)
+            item_id=self.library.add(self.target)
+        except Exception:
+            self.target.unlink(missing_ok=True)
+            self.error.emit('Не удалось сохранить снимок.'); return
+        self.finished.emit(item_id,self.review)
     def _failed(self, _):
         if self.process:
             self.process.deleteLater(); self.process=None
+            self._busy=False
             self.error.emit('Не удалось запустить Spectacle. Проверь, что он установлен.')
     def _done(self,code,*args):
         if not self.process: return
-        self.process.deleteLater(); self.process=None
+        self.process.deleteLater(); self.process=None; self._busy=False
         reader=QImageReader(str(self.temp))
         if code==0 and self.temp.exists() and reader.canRead():
             self.temp.replace(self.target)
@@ -55,6 +138,7 @@ class Shortcuts(QObject):
     status=Signal(str)
     def __init__(self,config):
         super().__init__(); self.config=config; self.bus=None; self.components=[]
+        self.foreign_shortcuts=[]
     def register(self):
         """Use Plasma's global accelerator on both X11 and Wayland."""
         try:
@@ -62,14 +146,45 @@ class Shortcuts(QObject):
             # dbus-python supplies the typed arrays expected by KGlobalAccel.
             self.bus=dbus.SessionBus()
             self.iface=dbus.Interface(self.bus.get_object('org.kde.kglobalaccel','/kglobalaccel'), 'org.kde.KGlobalAccel')
+            self.foreign_shortcuts=[]
+            def free_conflict(component,action,component_name,action_name,sequence):
+                ids=dbus.Array([component,action,component_name,action_name],signature='s')
+                try: current=[int(key) for key in self.iface.shortcut(ids)]
+                except Exception: return
+                key=QKeySequence(sequence)[0].toCombined()
+                if key not in current: return
+                self.foreign_shortcuts.append((ids,current))
+                self.iface.setForeignShortcut(ids,dbus.Array([item for item in current if item!=key],signature='i'))
+            # FrameDock owns the F10 family. Clear the built-in screenshot and
+            # Present Windows bindings only while FrameDock is running; close()
+            # puts them back.
+            free_conflict('screenshots','capture-full','Screenshots','Capture full screen','F10')
+            free_conflict('screenshots','capture-region','Screenshots','Capture region','Shift+F10')
+            free_conflict('kwin','ExposeAll','KWin','Toggle Present Windows (All desktops)','Ctrl+F10')
+            labels={
+                'capture':'Сохранить весь экран','capture_shift':'Сохранить весь экран (Shift+F10)',
+                'capture_ctrl':'Сохранить весь экран (Ctrl+F10)','capture_ctrl_shift':'Сохранить весь экран (Ctrl+Shift+F10)',
+                'capture_alt':'Сохранить весь экран (Alt+F10)','capture_shift_alt':'Сохранить весь экран (Shift+Alt+F10)','capture_ctrl_shift_alt':'Сохранить весь экран (Ctrl+Shift+Alt+F10)','capture_meta':'Сохранить весь экран (Meta+F10)',
+                'region':'Сохранить фрагмент','review':'Снимок с просмотром',
+                'quick':'Снимок и быстрая отправка','clipboard':'Вставить изображение из буфера',
+            }
+            legacy={'region':{'Shift+F10'},'review':{'Ctrl+F10'},'quick':{'Ctrl+Shift+F10'}}
             failures=[]
             for action,sequence in self.config.get('shortcuts').items():
-                ids=dbus.Array([APP_ID,action,'Снимки',tr({'capture':'Сохранить весь экран','region':'Сохранить фрагмент','review':'Снимок с просмотром','quick':'Снимок и быстрая отправка'}[action])],signature='s')
+                ids=dbus.Array([APP_ID,action,'Снимки',tr(labels.get(action,action))],signature='s')
                 self.iface.doRegister(ids)
-                key=QKeySequence(sequence)[0].toCombined()
-                # SetPresent=2, Autoloading=0: preserve changes made in System Settings.
-                assigned=self.iface.setShortcut(ids,dbus.Array([key],signature='i'),dbus.UInt32(2))
-                if not assigned or not any(assigned): failures.append(sequence)
+                text=str(sequence).split('|')[0].strip()
+                key=QKeySequence(text)[0].toCombined() if text and QKeySequence(text).count() else 0
+                try: current=[int(item) for item in self.iface.shortcut(ids)]
+                except Exception: current=[]
+                old={QKeySequence(item)[0].toCombined() for item in legacy.get(action,set()) if QKeySequence(item).count()}
+                # Keep a shortcut changed by the user in System Settings; only
+                # apply our default when the action is new or still has the old one.
+                if not current or current==[key] or (old and set(current)==old):
+                    if key: self.iface.setForeignShortcut(ids,dbus.Array([key],signature='i'))
+                    try: current=[int(item) for item in self.iface.shortcut(ids)]
+                    except Exception: current=[]
+                    if not key or current!=[key]: failures.append(sequence)
                 self.components.append(ids)
             path=str(self.iface.getComponent(APP_ID))
             connected=QDBusConnection.sessionBus().connect('org.kde.kglobalaccel',path,'org.kde.kglobalaccel.Component',
@@ -81,12 +196,18 @@ class Shortcuts(QObject):
     from PySide6.QtCore import Slot
     @Slot(str,str,'qlonglong')
     def on_pressed(self,component,action,timestamp):
-        if component==APP_ID: self.activated.emit(action)
+        if component==APP_ID:
+            self.activated.emit('capture' if action.startswith('capture') else action)
     def close(self):
         if self.bus:
             for ids in self.components:
                 try: self.iface.setInactive(ids)
                 except Exception: pass
+            if self.foreign_shortcuts:
+                import dbus
+                for ids,keys in self.foreign_shortcuts:
+                    try: self.iface.setForeignShortcut(ids,dbus.Array(keys,signature='i'))
+                    except Exception: pass
 
 from PySide6.QtCore import QThread
 class Headset(QThread):

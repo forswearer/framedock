@@ -108,6 +108,17 @@ class ChannelRefreshTests(unittest.TestCase):
         self.window.toggle_group()
         self.assertTrue(self.window.group_button.isChecked())
         self.assertEqual(len(self.headers()),2)
+    def test_clipboard_image_is_imported_as_a_new_screenshot(self):
+        image=QImage(48,32,QImage.Format_RGB32);image.fill(QColor('#335577'))
+        self.app.clipboard().setImage(image)
+        item_id=self.window.import_clipboard()
+        row=self.lib.get(item_id)
+        self.assertEqual(row['source'],'clipboard')
+        self.assertTrue(Path(row['path']).exists())
+        self.assertEqual(self.lib.counts().get('inbox'),1)
+    def test_rail_keeps_only_gallery_notes_and_settings(self):
+        self.assertEqual(set(self.window.nav_buttons),{'gallery','notes','settings'})
+        self.assertFalse(hasattr(self.window,'lock_overlay'))
     def test_tag_editor_filters_and_search_finds_tags(self):
         path=Path(self.temp.name)/'tagged.png';path.write_bytes(b'image');item_id=self.lib.add(path)
         self.lib.set_tags(item_id,['Work','Home']);self.window.refresh(force=True)

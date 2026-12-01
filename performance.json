@@ -1,6 +1,6 @@
 {
-  "version": "2.13.0",
-  "measured": "2026-11-13",
+  "version": "2.14.0",
+  "measured": "2026-12-01",
   "environment": {
     "os": "Fedora 44 KDE / Wayland",
     "cpu": "AMD Ryzen 5 5600H",
@@ -163,12 +163,13 @@
     "repeat_seconds": 9.0
   },
   "full_snapshot_live": {
-    "files": 752,
-    "bytes": 1080098948,
+    "files": 800,
+    "bytes": 1156477503,
     "missing": 0,
-    "restored_files": 752,
+    "restored_files": 800,
     "restored_collections": 20,
-    "restored_ocr_texts": 747,
+    "restored_ocr_texts": 795,
+    "restored_notes": 2,
     "includes_notes": true
   },
   "ui_operations": {
@@ -207,5 +208,15 @@
     },
     "autosave_delay_ms": 700,
     "storage": "notes.json, mode 0600"
+  },
+  "capture": {
+    "backend": "KWin ScreenShot2",
+    "runs": 10,
+    "median_ms": 96.1,
+    "p90_ms": 100.4,
+    "max_ms": 120.5,
+    "spectacle_baseline_ms": 680,
+    "png_quality": 85,
+    "hide_delay_ms": 80
   }
 }

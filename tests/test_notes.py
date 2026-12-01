@@ -230,14 +230,6 @@ class NotesPageTests(unittest.TestCase):
         self.assertEqual(self.page.store.note(self.page.current_note_id)['title'], '')
         self.assertEqual(self.page.store.note(self.page.current_note_id)['tags'], [])
 
-    def test_lock_overlay_hides_and_unlocks_the_app(self):
-        self.window.lock_app()
-        self.app.processEvents()
-        self.assertTrue(self.window.lock_overlay.isVisible())
-        self.window.unlock_app()
-        self.app.processEvents()
-        self.assertFalse(self.window.lock_overlay.isVisible())
-
 
 if __name__ == '__main__':
     unittest.main()

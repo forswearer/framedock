@@ -30,7 +30,13 @@ DEFAULTS = {
     'quick_channel': '', 'quick_enabled': False, 'channels': [], 'headset_enabled': True,
     'double_interval': 350, 'volume_step': 5, 'player': 'auto',
     'up_action': 'Next', 'down_action': 'Previous',
-    'shortcuts': {'capture': 'F10', 'region': 'Shift+F10', 'review': 'Ctrl+F10', 'quick': 'Ctrl+Shift+F10'},
+    'shortcuts': {
+        'capture': 'F10', 'capture_shift': 'Shift+F10', 'capture_ctrl': 'Ctrl+F10',
+        'capture_ctrl_shift': 'Ctrl+Shift+F10', 'capture_alt': 'Alt+F10',
+        'capture_shift_alt': 'Shift+Alt+F10', 'capture_ctrl_shift_alt': 'Ctrl+Shift+Alt+F10',
+        'capture_meta': 'Meta+F10', 'region': 'F9', 'review': 'F8',
+        'quick': 'F7', 'clipboard': 'Ctrl+Alt+F10',
+    },
     'language': 'en', 'legacy_import_dir': '', 'window_geometry': '',
     'ocr_enabled': True, 'ocr_languages': '',
 }
@@ -354,6 +360,11 @@ class Config:
         data['legacy_import_dir'] = _as_text(data.get('legacy_import_dir'))
         data['window_geometry'] = _as_text(data.get('window_geometry'))
         shortcuts = data.get('shortcuts') if isinstance(data.get('shortcuts'), dict) else {}
+        legacy = {'capture': 'F10', 'region': 'Shift+F10', 'review': 'Ctrl+F10', 'quick': 'Ctrl+Shift+F10'}
+        if '|' in _as_text(shortcuts.get('capture')) or (
+                all(_as_text(shortcuts.get(key)) == value for key, value in legacy.items())
+                and not _as_text(shortcuts.get('clipboard'))):
+            shortcuts = {}
         data['shortcuts'] = {
             key: (_as_text(shortcuts.get(key)) or default)
             for key, default in DEFAULTS['shortcuts'].items()

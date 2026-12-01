@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.13.0
+Version:        2.14.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with Discord delivery and OCR search
 License:        Proprietary
@@ -10,6 +10,7 @@ Requires:       tesseract
 Requires:       tesseract-langpack-eng
 Requires:       tesseract-langpack-rus
 Recommends:     python3-dbus
+Recommends:     wl-clipboard
 Recommends:     python3-evdev
 Recommends:     spectacle
 Recommends:     wireplumber
@@ -55,6 +56,14 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.14.0-1
+- Capture through KWin ScreenShot2 for much lower screenshot latency.
+- Keep F10 working with Shift, Ctrl and Ctrl+Shift held.
+- Move region/review/quick shortcuts to F9/F8/F7.
+- Paste an image from the clipboard with Ctrl+Alt+F10, a header button or the tray.
+- Add a collection manager and New collection action when moving photos.
+- Move headset and themes into Settings; remove the lock and rail restart buttons.
+
 * Fri Nov 13 2026 FrameDock <framedock@localhost> - 2.13.0-1
 - Replace the folder sidebar with a modern card grid for browsing notes.
 - Open notes in a full-page editor with a compact icon toolbar.

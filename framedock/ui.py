@@ -23,7 +23,7 @@ from .design import THEMES, ALIASES, glyph, dot_icon, Backdrop, ThemeCard, Toggl
 
 STATUS={'inbox':'Не разобрано','queued':'В очереди','sending':'Отправляется','sent':'Отправлено','archived':'Старый архив',
         'failed':'Ошибка отправки','uncertain':'Проверка доставки','trash':'В корзине'}
-SOURCE_LABELS={'screenshot':'Снимок','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт'}
+SOURCE_LABELS={'screenshot':'Снимок','clipboard':'Буфер обмена','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт'}
 HEADER_ROLE=Qt.UserRole+1
 def icon(size=64):
     from PySide6.QtSvg import QSvgRenderer
@@ -457,12 +457,11 @@ class Window(QMainWindow):
         self.root=Backdrop(self);self.setCentralWidget(self.root);layout=QHBoxLayout(self.root);layout.setContentsMargins(16,16,24,16);layout.setSpacing(26)
         rail=QFrame();rail.setObjectName('rail');rail.setFixedWidth(70);nav=QVBoxLayout(rail);nav.setContentsMargins(10,18,10,14);nav.setSpacing(12)
         nav.addWidget(self.icon_button('camera',tr('Сохранить экран'),lambda:self.take('capture'),48,'hero'));nav.addSpacing(26)
-        for key,name,g in [('gallery','Снимки','grid'),('notes','Заметки','note'),('headset','Наушники','headset'),('themes','Темы','palette')]:
+        for key,name,g in [('gallery','Снимки','grid'),('notes','Заметки','note')]:
             b=self.icon_button(g,tr(name),lambda checked=False,k=key:self.show_page(k),48,'railButton');b.setCheckable(True);nav.addWidget(b);self.nav_buttons[key]=b
         nav.addStretch()
-        nav.addWidget(self.icon_button('lock',tr('Заблокировать'),self.lock_app,48,'railButton'))
         b=self.icon_button('settings',tr('Настройки'),lambda:self.show_page('settings'),48,'railButton');b.setCheckable(True);self.nav_buttons['settings']=b;nav.addWidget(b)
-        nav.addWidget(self.icon_button('restart',tr('Перезапустить'),self.restart,48,'railButton'));layout.addWidget(rail)
+        layout.addWidget(rail)
         self.stack=QStackedWidget();layout.addWidget(self.stack,1);self.pages={}
         self.make_gallery();self.make_notes();self.make_headset();self.make_themes();self.make_settings()
         self.rebuild_collection_buttons()
@@ -514,7 +513,6 @@ class Window(QMainWindow):
         QApplication.instance().setStyleSheet(f'''
         QWidget {{ color:{c['text']}; font-family:"Inter","Noto Sans"; font-size:14px; }}
         QMainWindow,QDialog {{ background:{c['bg']}; }}
-        QWidget#lockOverlay {{ background:{c['bg']}; }}
         QFrame#rail {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:23px; }}
         QFrame#inspector,QFrame#section {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:19px; }}
         QFrame#emptyIcon {{ background:{c['soft']}; border:0; border-radius:36px; }}
@@ -619,7 +617,6 @@ class Window(QMainWindow):
         if getattr(self,'empty',None):self.empty.refresh_icon()
         if getattr(self,'drop_overlay',None):self.drop_overlay.restyle(c)
         if getattr(self,'notes_page',None):self.notes_page.apply_theme(c)
-        if getattr(self,'lock_overlay_icon',None):self.lock_overlay_icon.setPixmap(glyph('lock',c['accent'],46).pixmap(46,46))
         self.root.update();self.grid.viewport().update()
     def chevron_asset(self,color,direction):
         directory=self.config.root/'cache'/'ui'
@@ -757,8 +754,13 @@ class Window(QMainWindow):
         menu=QMenu(self);none_action=menu.addAction(tr('Без коллекции'));menu.addSeparator();actions={}
         for collection in self.library.collections():
             action=menu.addAction(collection['name']);actions[action]=collection['id']
+        menu.addSeparator();new_action=menu.addAction(tr('Новая коллекция…'))
         chosen=menu.exec(self.multi_move.mapToGlobal(QPoint(0,self.multi_move.height()+4)))
         if chosen is none_action:self.move_selected_to_collection('')
+        elif chosen is new_action:
+            collection_id=self.add_collection_dialog(select=False)
+            if collection_id:
+                self.move_selected_to_collection(collection_id);self.show_collection(collection_id)
         elif chosen in actions:self.move_selected_to_collection(actions[chosen])
     def show_collection(self,collection_id):
         collection_id=str(collection_id or '')
@@ -775,12 +777,12 @@ class Window(QMainWindow):
         try:self.library.set_collection(self.selected,collection_id)
         except ValueError as error:return self.notice(str(error),error=True)
         self.last_rendered_filter=None;self.refresh(force=True);self.rebuild_collection_buttons()
-    def add_collection_dialog(self):
+    def add_collection_dialog(self,select=True):
         dialog=QDialog(self);dialog.setWindowTitle(tr('Новая коллекция'));dialog.setWindowIcon(self.windowIcon());dialog.resize(440,230)
         outer=QVBoxLayout(dialog);outer.setContentsMargins(22,20,22,18);outer.setSpacing(14)
         name=QLineEdit();name.setPlaceholderText(tr('Название коллекции'));name.setMaxLength(48);outer.addWidget(name)
         color_label=label(tr('Цвет'),'muted');outer.addWidget(color_label)
-        colors=QHBoxLayout();colors.setSpacing(8);chosen=[COLLECTION_COLORS[0]];swatches=[]
+        colors=QHBoxLayout();colors.setSpacing(8);chosen=[COLLECTION_COLORS[0]];swatches=[];created=[None]
         def choose(color,button):
             chosen[0]=color
             for other in swatches:other.setChecked(other is button)
@@ -791,10 +793,74 @@ class Window(QMainWindow):
         buttons=QHBoxLayout();buttons.addStretch();buttons.addWidget(button(tr('Отмена'),dialog.reject))
         def create():
             try:collection_id=self.library.add_collection(name.text(),chosen[0])
-            except ValueError as error:return self.notice(str(error),error=True)
-            dialog.accept();self.rebuild_collection_buttons();self.show_collection(collection_id)
+            except ValueError as error:return QMessageBox.warning(dialog,tr('Коллекции'),str(error))
+            created[0]=collection_id;dialog.accept()
         create_button=button(tr('Создать'),create,True);buttons.addWidget(create_button);outer.addLayout(buttons)
         name.returnPressed.connect(create);dialog.exec()
+        if created[0]:
+            self.rebuild_collection_buttons()
+            if select:self.show_collection(created[0])
+        return created[0]
+    def manage_collections(self):
+        dialog=QDialog(self);dialog.setWindowTitle(tr('Коллекции'));dialog.setWindowIcon(self.windowIcon());dialog.resize(560,540)
+        outer=QVBoxLayout(dialog);outer.setContentsMargins(22,20,22,18);outer.setSpacing(14)
+        hint=label(tr('Создавай коллекции, меняй цвет и порядок работы с фото.'),'sectionhint');outer.addWidget(hint)
+        name_row=QHBoxLayout();name_row.setSpacing(8)
+        name=QLineEdit();name.setPlaceholderText(tr('Название новой коллекции'));name.setMaxLength(48);name_row.addWidget(name,1)
+        outer.addLayout(name_row)
+        chosen=[COLLECTION_COLORS[0]];swatches=[]
+        def choose(color,button):
+            chosen[0]=color
+            for other in swatches:other.setChecked(other is button)
+        color_row=QHBoxLayout();color_row.setSpacing(6)
+        for color in COLLECTION_COLORS:
+            swatch=QToolButton();swatch.setObjectName('iconButton');swatch.setFixedSize(28,28);swatch.setIcon(dot_icon(color,11));swatch.setIconSize(QSize(14,14));swatch.setCheckable(True);swatch.setToolTip(color)
+            swatch.clicked.connect(lambda checked=False,c=color,b=swatch:choose(c,b));color_row.addWidget(swatch);swatches.append(swatch)
+        color_row.addStretch();swatches[0].setChecked(True);outer.addLayout(color_row)
+        listing=QListWidget();listing.setMinimumHeight(260);outer.addWidget(listing,1)
+        def refresh():
+            listing.clear()
+            for collection in self.library.collections():
+                item=QListWidgetItem(dot_icon(collection['color'],10),f"{collection['name']}    {collection['count']}")
+                item.setData(Qt.UserRole,collection['id']);listing.addItem(item)
+        def create():
+            try:collection_id=self.library.add_collection(name.text(),chosen[0])
+            except ValueError as error:return QMessageBox.warning(dialog,tr('Коллекции'),str(error))
+            name.clear();refresh();self.rebuild_collection_buttons()
+            for row in range(listing.count()):
+                if listing.item(row).data(Qt.UserRole)==collection_id:listing.setCurrentRow(row);break
+        def selected_id():
+            item=listing.currentItem();return item.data(Qt.UserRole) if item else ''
+        def rename():
+            collection_id=selected_id()
+            if not collection_id:return
+            collection=next((c for c in self.library.collections() if c['id']==collection_id),None)
+            if not collection:return
+            text,ok=QInputDialog.getText(dialog,tr('Переименовать коллекцию'),tr('Новое название'),QLineEdit.Normal,collection['name'])
+            if not ok:return
+            try:self.library.rename_collection(collection_id,text)
+            except ValueError as error:return QMessageBox.warning(dialog,tr('Коллекции'),str(error))
+            refresh();self.rebuild_collection_buttons();self.refresh(force=True)
+        def remove():
+            collection_id=selected_id()
+            if not collection_id:return
+            collection=next((c for c in self.library.collections() if c['id']==collection_id),None)
+            if not collection:return
+            box=QMessageBox(dialog);box.setIcon(QMessageBox.Warning);box.setWindowTitle(tr('Удалить коллекцию'))
+            box.setText(trf('Удалить коллекцию «{name}»?',name=collection['name']));box.setInformativeText(tr('Снимки останутся в «Без коллекции».'))
+            delete=box.addButton(tr('Удалить'),QMessageBox.DestructiveRole);cancel=box.addButton(tr('Отмена'),QMessageBox.RejectRole);box.setDefaultButton(cancel);box.exec()
+            if box.clickedButton() is not delete:return
+            self.library.delete_collection(collection_id)
+            if self.active_collection==collection_id:self.active_collection=''
+            refresh();self.rebuild_collection_buttons();self.refresh(force=True)
+        def open_selected():
+            collection_id=selected_id()
+            if collection_id:
+                self.show_collection(collection_id);dialog.accept()
+        listing.itemDoubleClicked.connect(lambda item:open_selected())
+        add_button=button(tr('Добавить'),create,True);name_row.addWidget(add_button);name.returnPressed.connect(create)
+        buttons=QHBoxLayout();buttons.addWidget(button(tr('Открыть'),open_selected));buttons.addStretch();buttons.addWidget(button(tr('Переименовать…'),rename));buttons.addWidget(button(tr('Удалить'),remove));buttons.addWidget(button(tr('Закрыть'),dialog.accept));outer.addLayout(buttons)
+        refresh();dialog.exec();self.rebuild_collection_buttons();self.refresh(force=True)
     def collection_menu(self,collection_id,global_pos):
         if collection_id in ('','__none__'):return
         collection=next((c for c in self.library.collections() if c['id']==collection_id),None)
@@ -1005,14 +1071,16 @@ class Window(QMainWindow):
         self.reload_button=self.icon_button('refresh',tr('Обновить библиотеку'),self.refresh_library);header.addWidget(self.reload_button)
         self.storage_button=self.icon_button('storage',tr('Хранилище и дубликаты'),self.show_storage);header.addWidget(self.storage_button)
         header.addWidget(self.icon_button('folder',tr('Открыть папку'),lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.config.captures)))))
-        header.addWidget(self.icon_button('region',tr('Фрагмент экрана (Shift+F10)'),lambda:self.take('region')))
-        capture_button=button(tr('Снимок'),lambda:self.take('capture'),True);capture_button.setMinimumWidth(116);capture_button.setToolTip(tr('Снимок экрана (F10)'));header.addWidget(capture_button);v.addLayout(header)
+        header.addWidget(self.icon_button('clipboard',tr('Вставить изображение из буфера (Ctrl+Alt+F10)'),lambda:self.take('clipboard')))
+        header.addWidget(self.icon_button('region',tr('Фрагмент экрана (F9)'),lambda:self.take('region')))
+        capture_button=button(tr('Снимок'),lambda:self.take('capture'),True);capture_button.setMinimumWidth(116);capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));header.addWidget(capture_button);v.addLayout(header)
         collection_row=QHBoxLayout();collection_row.setSpacing(8)
         collection_row.addWidget(label(tr('Коллекции'),'muted'))
         self.collection_scroll=QScrollArea();self.collection_scroll.setWidgetResizable(True);self.collection_scroll.setFrameShape(QFrame.NoFrame);self.collection_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.collection_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded);self.collection_scroll.setFixedHeight(52)
         self.collection_widget=QWidget();self.collection_layout=QHBoxLayout(self.collection_widget);self.collection_layout.setContentsMargins(0,0,0,0);self.collection_layout.setSpacing(4);self.collection_scroll.setWidget(self.collection_widget)
         collection_row.addWidget(self.collection_scroll,1)
-        self.collection_add=self.icon_button('plus',tr('Новая коллекция'),self.add_collection_dialog,32);collection_row.addWidget(self.collection_add)
+        self.collection_add=self.icon_button('plus',tr('Новая коллекция'),lambda:self.add_collection_dialog(),32);collection_row.addWidget(self.collection_add)
+        self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,32);collection_row.addWidget(self.collection_manage)
         v.addLayout(collection_row)
         bar=QHBoxLayout();bar.setSpacing(4)
         for key,title in [('inbox','Новые'),('queue','В очереди'),('archive','Архив'),('all','Все'),('favorites','Избранное'),('trash','Корзина')]:
@@ -1087,24 +1155,12 @@ class Window(QMainWindow):
         v.addWidget(self.gallery_body,1);self.add_page('gallery',page)
     def make_notes(self):
         self.notes_page=NotesPage(self.config,self)
-        self.notes_page.lock_requested.connect(self.lock_app)
         self.add_page('notes',self.notes_page)
-        self._make_lock_overlay()
-    def _make_lock_overlay(self):
-        overlay=QWidget(self);overlay.setObjectName('lockOverlay');overlay.hide()
-        outer=QVBoxLayout(overlay);outer.setContentsMargins(30,30,30,30);outer.setAlignment(Qt.AlignCenter)
-        frame=QFrame();frame.setObjectName('section');frame.setMaximumWidth(430);panel=QVBoxLayout(frame);panel.setContentsMargins(28,26,28,26);panel.setSpacing(12)
-        icon=QLabel();icon.setPixmap(glyph('lock',self.colors['accent'],46).pixmap(46,46));icon.setAlignment(Qt.AlignCenter);panel.addWidget(icon);self.lock_overlay_icon=icon
-        title=label(tr('Приложение заблокировано'),'cardtitle');title.setAlignment(Qt.AlignCenter);panel.addWidget(title)
-        hint=label(tr('Нажми «Разблокировать», чтобы вернуться к фото и заметкам.'),'sectionhint');hint.setAlignment(Qt.AlignCenter);panel.addWidget(hint)
-        row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Разблокировать'),self.unlock_app,True));row.addStretch();panel.addLayout(row)
-        outer.addWidget(frame);self.lock_overlay=overlay
-    def lock_app(self):
-        self.notes_page.save_on_exit();self.lock_overlay.setGeometry(self.rect());self.lock_overlay.show();self.lock_overlay.raise_()
-    def unlock_app(self):
-        self.lock_overlay.hide()
-    def form_page(self,key,title,subtitle=''):
-        page=QWidget();outer=QVBoxLayout(page);outer.setContentsMargins(0,10,0,0);outer.setSpacing(22);outer.addWidget(label(title,'title'))
+    def form_page(self,key,title,subtitle='',back=False):
+        page=QWidget();outer=QVBoxLayout(page);outer.setContentsMargins(0,10,0,0);outer.setSpacing(22)
+        head=QHBoxLayout();head.setSpacing(10)
+        if back:head.addWidget(self.icon_button('back',tr('Назад в настройки'),lambda:self.show_page('settings'),32))
+        head.addWidget(label(title,'title'));head.addStretch();outer.addLayout(head)
         scroll=QScrollArea();scroll.setWidgetResizable(True);inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(0,0,8,12);layout.setSpacing(18)
         scroll.setWidget(inner);outer.addWidget(scroll,1);self.add_page(key,page);return layout
     def section(self,title,parent_layout,hint=''):
@@ -1113,7 +1169,7 @@ class Window(QMainWindow):
         if hint:head.addWidget(label(hint,'sectionhint'))
         v.addLayout(head);parent_layout.addWidget(frame);return v
     def make_headset(self):
-        v=self.form_page('headset',tr('Наушники'));top=self.section('Logitech G435',v)
+        v=self.form_page('headset',tr('Наушники'),back=True);top=self.section('Logitech G435',v)
         row=QHBoxLayout();row.setSpacing(12);self.headset_status=label(tr('Проверяем…'),'muted');row.addWidget(self.headset_status,1)
         access=self.icon_button('settings',tr('Настроить системный доступ к G435'),self.setup_device);row.addWidget(access)
         self.headset_on=Toggle(tr('Управление кнопками'));self.headset_on.setChecked(self.config.get('headset_enabled'));row.addWidget(self.headset_on);top.addLayout(row)
@@ -1137,7 +1193,7 @@ class Window(QMainWindow):
         form.addRow(tr('Плеер'),self.player);controls.addLayout(form)
         row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Применить'),self.save_headset,True));controls.addLayout(row);v.addStretch()
     def make_themes(self):
-        v=self.form_page('themes',tr('Темы'));grid=QGridLayout();grid.setSpacing(18)
+        v=self.form_page('themes',tr('Темы'),back=True);grid=QGridLayout();grid.setSpacing(18)
         for i,key in enumerate(THEMES):
             card=ThemeCard(key,self);card.clicked.connect(lambda checked=False,k=key:self.set_theme(k));grid.addWidget(card,i//3,i%3);self.theme_cards[key]=card
         v.addLayout(grid)
@@ -1152,10 +1208,13 @@ class Window(QMainWindow):
         self.scope=QComboBox()
         for text,key in [('Весь рабочий стол','fullscreen'),('Текущий монитор','current'),('Активное окно','activewindow')]:self.scope.addItem(tr(text),key)
         self.scope.setCurrentIndex(max(0,self.scope.findData(self.config.get('capture_scope'))));form.addRow(tr('Захват'),self.scope);capture.addLayout(form)
+        capture.addWidget(label(tr('F10 снимает даже при зажатом Shift, Ctrl или Alt. Ctrl+Alt+F10 вставляет изображение из буфера.'),'sectionhint'))
         self.sound=Toggle(tr('Звук сохранения'));self.sound.setChecked(self.config.get('sound'));capture.addWidget(self.sound)
         self.capture_notifications=Toggle(tr('Уведомления о снимках'));self.capture_notifications.setChecked(self.config.get('capture_notification'));capture.addWidget(self.capture_notifications)
         self.autostart=Toggle(tr('Запускать при входе'));self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());capture.addWidget(self.autostart)
         row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Сохранить'),self.save_settings,True));capture.addLayout(row)
+        extras=self.section(tr('Оформление и устройства'),v,tr('Темы и кнопки G435.'))
+        row=QHBoxLayout();row.addWidget(button(tr('Темы и акцент'),lambda:self.show_page('themes')));row.addWidget(button(tr('Наушники G435'),lambda:self.show_page('headset')));row.addStretch();extras.addLayout(row)
         discord=self.section('Discord',v,tr('Токен бота, категория и доставка.'))
         row=QHBoxLayout();row.addWidget(button(tr('Обновить каналы'),lambda:self.reload_channels()));self.import_channels_button=button(tr('Импортировать каналы'),self.import_discord_channels);row.addWidget(self.import_channels_button);edit=button(tr('Настроить'));edit.setCheckable(True);row.addWidget(edit);row.addStretch();discord.addLayout(row)
         details=QWidget();dv=QVBoxLayout(details);dv.setContentsMargins(0,4,0,0);dv.setSpacing(15);df=QFormLayout();df.setVerticalSpacing(14);df.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -1163,7 +1222,7 @@ class Window(QMainWindow):
         self.category_edit=QLineEdit(self.config.get('category_id'));df.addRow(tr('Категория'),self.category_edit)
         self.hub_edit=QLineEdit(self.config.get('hub_id'));df.addRow(tr('Хаб'),self.hub_edit);dv.addLayout(df)
         self.hub_on=Toggle(tr('Забирать изображения из хаба'));self.hub_on.setChecked(self.config.get('hub_enabled'));dv.addWidget(self.hub_on)
-        self.quick=QComboBox();dv.addWidget(self.quick);self.quick_on=Toggle(tr('Быстрая отправка'));self.quick_on.setChecked(self.config.get('quick_enabled'));self.quick_on.setToolTip('Ctrl+Shift+F10');dv.addWidget(self.quick_on)
+        self.quick=QComboBox();dv.addWidget(self.quick);self.quick_on=Toggle(tr('Быстрая отправка'));self.quick_on.setChecked(self.config.get('quick_enabled'));self.quick_on.setToolTip('F7');dv.addWidget(self.quick_on)
         dv.addWidget(button(tr('Сохранить Discord'),self.connect_discord,True))
         def show_details(visible):
             details.setVisible(visible);edit.setText(tr('Скрыть') if visible else tr('Настроить'))
@@ -1184,7 +1243,8 @@ class Window(QMainWindow):
         self.ocr_status=label('','sectionhint');self.ocr_status.setWordWrap(True);adv.addRow('',self.ocr_status)
         self.update_ocr_status()
         adv.addRow('',label(f'{tr("Версия")} {__version__} · FrameDock','muted'))
-        other.addWidget(self.advanced_panel);self.advanced_panel.hide();v.addStretch()
+        other.addWidget(self.advanced_panel);self.advanced_panel.hide()
+        v.addStretch()
     def toggle_advanced(self):
         visible=not self.advanced_panel.isVisible();self.advanced_panel.setVisible(visible)
         self.advanced_button.setText(('▾ ' if visible else '▸ ')+tr('Дополнительно'))
@@ -1623,13 +1683,52 @@ class Window(QMainWindow):
         if self.tray and self.tray.isVisible(): self.tray.showMessage(title,text,QSystemTrayIcon.Information,3000)
         elif self.isVisible(): self.notice(f'{title}: {text}')
     def take(self,mode='capture'):
+        if mode=='clipboard':
+            self.import_clipboard(); return
         if mode=='quick' and not (self.config.get('quick_enabled') and self.config.get('quick_channel') and self.config.token()):
             self.notify('Быстрая отправка выключена','Включи её в настройках.'); return
         # Never include FrameDock itself in a capture, even when it is visible
         # but not the active window (for example after a global shortcut).
+        self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
         if self.isVisible():
-            self.hide(); QTimer.singleShot(250,lambda:self.capture.take(mode))
+            self.hide(); QTimer.singleShot(80,lambda:self.capture.take(mode))
         else:self.capture.take(mode)
+    def _clipboard_image(self):
+        from PySide6.QtGui import QImage,QImageReader
+        if shutil.which('wl-paste'):
+            for mime_type in ('image/png','image/jpeg'):
+                try:
+                    result=subprocess.run(['wl-paste','--type',mime_type],capture_output=True,timeout=3)
+                    if result.returncode==0 and result.stdout:
+                        image=QImage.fromData(result.stdout)
+                        if not image.isNull(): return image
+                except (OSError,subprocess.SubprocessError): pass
+        mime=QApplication.clipboard().mimeData()
+        if mime.hasImage():
+            image=QApplication.clipboard().image()
+            if not image.isNull(): return image
+        if mime.hasUrls():
+            for url in mime.urls():
+                path=Path(url.toLocalFile())
+                if path.is_file() and path.suffix.lower() in IMAGE_EXT:
+                    image=QImageReader(str(path)).read()
+                    if image is not None and not image.isNull(): return image
+        return None
+    def import_clipboard(self):
+        image=self._clipboard_image()
+        if image is None or image.isNull():
+            self.notify('В буфере нет изображения','Скопируй картинку и повтори.'); return
+        folder=self.config.captures/QDateTime.currentDateTime().toString('yyyy-MM-dd')
+        folder.mkdir(parents=True,exist_ok=True)
+        target=folder/('Вставка_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
+        from PySide6.QtGui import QImageWriter
+        writer=QImageWriter(str(target),b'png'); writer.setQuality(85)
+        if not writer.write(image):
+            self.notify('Не удалось вставить изображение','Проверь папку для снимков.'); return
+        item_id=self.library.add(target,'clipboard')
+        self.refresh(force=True)
+        if self.config.get('capture_notification'):self.notify('Изображение вставлено','Сохранено в неразобранных.')
+        return item_id
     def captured(self,item_id,review):
         self.refresh(force=True)
         if self.config.get('sound'):
@@ -1645,6 +1744,9 @@ class Window(QMainWindow):
             if hasattr(self,'network'):self.network.wake()
         if review:
             self.show_gallery('inbox'); self.select_id(item_id); self.bring_forward()
+        elif getattr(self,'_capture_restore',False):
+            self.bring_forward()
+        self._capture_restore=False
     def bring_forward(self): self.showNormal(); self.raise_(); self.activateWindow()
     def cancel_selected(self): self.library.cancel(self.selected); self.refresh(force=True); self.notice('Снимки возвращены в неразобранные')
     def retry_selected(self):
@@ -1875,7 +1977,7 @@ class Window(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self.tray=None;self.tray_available=False;return
         self.tray=QSystemTrayIcon(icon(),self);self.tray.setToolTip(tr('Снимки'));menu=QMenu()
-        menu.addAction(tr('Открыть'),self.bring_forward);menu.addSeparator();menu.addAction(tr('Снимок'),lambda:self.take('capture'));menu.addAction(tr('Фрагмент'),lambda:self.take('region'))
+        menu.addAction(tr('Открыть'),self.bring_forward);menu.addSeparator();menu.addAction(tr('Снимок'),lambda:self.take('capture'));menu.addAction(tr('Фрагмент'),lambda:self.take('region'));menu.addAction(tr('Вставить из буфера'),lambda:self.take('clipboard'))
         menu.addSeparator();menu.addAction(tr('Обновить каналы'),lambda:self.reload_channels());menu.addAction(tr('Перезапустить'),self.restart);menu.addAction(tr('Выход'),self.quit);self.tray.setContextMenu(menu);self.tray.show()
         self.tray_available=QSystemTrayIcon.isSystemTrayAvailable()
         self.tray.activated.connect(lambda reason:self.bring_forward() if reason==QSystemTrayIcon.Trigger else None)
@@ -1889,7 +1991,7 @@ class Window(QMainWindow):
             self.scan_timer.stop();self.network.stop();self.headset.stop();self.shortcuts.close();self.hide();self.shutdown_timer=QTimer(self)
             def finish():
                 import_running=bool(getattr(self,'discord_import_worker',None) and self.discord_import_worker.isRunning())
-                if not self.network.isRunning() and not self.headset.isRunning() and not self.tasks and self.capture.process is None and self.thumbnail_pool.activeThreadCount()==0 and not import_running:
+                if not self.network.isRunning() and not self.headset.isRunning() and not self.tasks and not self.capture.busy and self.thumbnail_pool.activeThreadCount()==0 and not import_running:
                     self.shutdown_timer.stop();self.finish_quit()
             self.shutdown_timer.timeout.connect(finish);self.shutdown_timer.start(100)
         else:
