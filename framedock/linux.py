@@ -161,14 +161,17 @@ class Shortcuts(QObject):
             free_conflict('screenshots','capture-full','Screenshots','Capture full screen','F10')
             free_conflict('screenshots','capture-region','Screenshots','Capture region','Shift+F10')
             free_conflict('kwin','ExposeAll','KWin','Toggle Present Windows (All desktops)','Ctrl+F10')
+            try:
+                self.iface.unRegister(dbus.Array([APP_ID,'capture_ctrl_shift_alt','Снимки','Сохранить весь экран (Ctrl+Shift+Alt+F10)'],signature='s'))
+            except Exception: pass
             labels={
                 'capture':'Сохранить весь экран','capture_shift':'Сохранить весь экран (Shift+F10)',
                 'capture_ctrl':'Сохранить весь экран (Ctrl+F10)','capture_ctrl_shift':'Сохранить весь экран (Ctrl+Shift+F10)',
-                'capture_alt':'Сохранить весь экран (Alt+F10)','capture_shift_alt':'Сохранить весь экран (Shift+Alt+F10)','capture_ctrl_shift_alt':'Сохранить весь экран (Ctrl+Shift+Alt+F10)','capture_meta':'Сохранить весь экран (Meta+F10)',
+                'capture_alt':'Сохранить весь экран (Alt+F10)','capture_shift_alt':'Сохранить весь экран (Shift+Alt+F10)','capture_meta':'Сохранить весь экран (Meta+F10)',
                 'region':'Сохранить фрагмент','review':'Снимок с просмотром',
                 'quick':'Снимок и быстрая отправка','clipboard':'Вставить изображение из буфера',
             }
-            legacy={'region':{'Shift+F10'},'review':{'Ctrl+F10'},'quick':{'Ctrl+Shift+F10'}}
+            legacy={'region':{'Shift+F10'},'review':{'Ctrl+F10'},'quick':{'Ctrl+Shift+F10'},'clipboard':{'Ctrl+Alt+F10','Ctrl+C+F10'}}
             failures=[]
             for action,sequence in self.config.get('shortcuts').items():
                 ids=dbus.Array([APP_ID,action,'Снимки',tr(labels.get(action,action))],signature='s')
@@ -180,7 +183,7 @@ class Shortcuts(QObject):
                 old={QKeySequence(item)[0].toCombined() for item in legacy.get(action,set()) if QKeySequence(item).count()}
                 # Keep a shortcut changed by the user in System Settings; only
                 # apply our default when the action is new or still has the old one.
-                if not current or current==[key] or (old and set(current)==old):
+                if not current or current==[key] or (old and set(current)<=old):
                     if key: self.iface.setForeignShortcut(ids,dbus.Array([key],signature='i'))
                     try: current=[int(item) for item in self.iface.shortcut(ids)]
                     except Exception: current=[]

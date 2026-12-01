@@ -1071,7 +1071,7 @@ class Window(QMainWindow):
         self.reload_button=self.icon_button('refresh',tr('Обновить библиотеку'),self.refresh_library);header.addWidget(self.reload_button)
         self.storage_button=self.icon_button('storage',tr('Хранилище и дубликаты'),self.show_storage);header.addWidget(self.storage_button)
         header.addWidget(self.icon_button('folder',tr('Открыть папку'),lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.config.captures)))))
-        header.addWidget(self.icon_button('clipboard',tr('Вставить изображение из буфера (Ctrl+Alt+F10)'),lambda:self.take('clipboard')))
+        header.addWidget(self.icon_button('clipboard',tr('Вставить изображение из буфера (Meta+Shift+V)'),lambda:self.take('clipboard')))
         header.addWidget(self.icon_button('region',tr('Фрагмент экрана (F9)'),lambda:self.take('region')))
         capture_button=button(tr('Снимок'),lambda:self.take('capture'),True);capture_button.setMinimumWidth(116);capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));header.addWidget(capture_button);v.addLayout(header)
         collection_row=QHBoxLayout();collection_row.setSpacing(8)
@@ -1208,7 +1208,7 @@ class Window(QMainWindow):
         self.scope=QComboBox()
         for text,key in [('Весь рабочий стол','fullscreen'),('Текущий монитор','current'),('Активное окно','activewindow')]:self.scope.addItem(tr(text),key)
         self.scope.setCurrentIndex(max(0,self.scope.findData(self.config.get('capture_scope'))));form.addRow(tr('Захват'),self.scope);capture.addLayout(form)
-        capture.addWidget(label(tr('F10 снимает даже при зажатом Shift, Ctrl или Alt. Ctrl+Alt+F10 вставляет изображение из буфера.'),'sectionhint'))
+        capture.addWidget(label(tr('F10 снимает даже при зажатом Shift, Ctrl или Alt. Meta+Shift+V вставляет изображение из буфера.'),'sectionhint'))
         self.sound=Toggle(tr('Звук сохранения'));self.sound.setChecked(self.config.get('sound'));capture.addWidget(self.sound)
         self.capture_notifications=Toggle(tr('Уведомления о снимках'));self.capture_notifications.setChecked(self.config.get('capture_notification'));capture.addWidget(self.capture_notifications)
         self.autostart=Toggle(tr('Запускать при входе'));self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());capture.addWidget(self.autostart)
@@ -1695,10 +1695,64 @@ class Window(QMainWindow):
         else:self.capture.take(mode)
     def _clipboard_image(self):
         from PySide6.QtGui import QImage,QImageReader
+        import base64,re,urllib.parse
+        def load_file(text):
+            text=str(text or '').strip()
+            if not text: return None
+            try:
+                if text.startswith('file://'): text=urllib.parse.unquote(urllib.parse.urlparse(text).path)
+                path=Path(text)
+                if path.is_file() and path.suffix.lower() in IMAGE_EXT:
+                    image=QImageReader(str(path)).read()
+                    if image is not None and not image.isNull(): return image
+            except Exception: pass
+            return None
+        def load_html(text):
+            for source in re.findall(r'<img[^>]+src=["\']([^"\']+)["\']',str(text or ''),re.I):
+                if source.startswith('data:image/') and ',' in source:
+                    try:
+                        image=QImage.fromData(base64.b64decode(source.split(',',1)[1]))
+                        if not image.isNull(): return image
+                    except Exception: pass
+                else:
+                    image=load_file(source)
+                    if image is not None: return image
+            return None
+        def wl(types,args):
+            if not shutil.which('wl-paste'): return None
+            try:
+                result=subprocess.run(['wl-paste',*args],capture_output=True,timeout=5,stdin=subprocess.DEVNULL)
+                if result.returncode==0 and result.stdout:
+                    image=QImage.fromData(result.stdout)
+                    if not image.isNull(): return image
+            except (OSError,subprocess.SubprocessError): pass
+            return None
         if shutil.which('wl-paste'):
+            try:
+                listing=subprocess.run(['wl-paste','--list-types'],capture_output=True,text=True,timeout=3,stdin=subprocess.DEVNULL)
+                available=[line.strip() for line in listing.stdout.splitlines() if line.strip()]
+            except (OSError,subprocess.SubprocessError): available=[]
+            for mime_type in ('image/png','image/jpeg','image/webp','image/bmp'):
+                if mime_type in available:
+                    image=wl(available,['--type',mime_type])
+                    if image is not None: return image
+            if 'text/uri-list' in available:
+                try:
+                    result=subprocess.run(['wl-paste','--no-newline','--type','text/uri-list'],capture_output=True,text=True,timeout=3,stdin=subprocess.DEVNULL)
+                    for line in result.stdout.splitlines():
+                        image=load_file(line)
+                        if image is not None: return image
+                except (OSError,subprocess.SubprocessError): pass
+            if 'text/html' in available:
+                try:
+                    result=subprocess.run(['wl-paste','--no-newline','--type','text/html'],capture_output=True,text=True,timeout=3,stdin=subprocess.DEVNULL)
+                    image=load_html(result.stdout)
+                    if image is not None: return image
+                except (OSError,subprocess.SubprocessError): pass
+        if shutil.which('xclip'):
             for mime_type in ('image/png','image/jpeg'):
                 try:
-                    result=subprocess.run(['wl-paste','--type',mime_type],capture_output=True,timeout=3)
+                    result=subprocess.run(['xclip','-selection','clipboard','-t',mime_type,'-o'],capture_output=True,timeout=3,stdin=subprocess.DEVNULL)
                     if result.returncode==0 and result.stdout:
                         image=QImage.fromData(result.stdout)
                         if not image.isNull(): return image
@@ -1709,10 +1763,11 @@ class Window(QMainWindow):
             if not image.isNull(): return image
         if mime.hasUrls():
             for url in mime.urls():
-                path=Path(url.toLocalFile())
-                if path.is_file() and path.suffix.lower() in IMAGE_EXT:
-                    image=QImageReader(str(path)).read()
-                    if image is not None and not image.isNull(): return image
+                image=load_file(url.toLocalFile())
+                if image is not None: return image
+        if mime.hasHtml():
+            image=load_html(mime.html())
+            if image is not None: return image
         return None
     def import_clipboard(self):
         image=self._clipboard_image()

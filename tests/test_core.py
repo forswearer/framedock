@@ -290,7 +290,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(shortcuts['region'],'F9')
         self.assertEqual(shortcuts['review'],'F8')
         self.assertEqual(shortcuts['quick'],'F7')
-        self.assertEqual(shortcuts['clipboard'],'Ctrl+Alt+F10')
+        self.assertEqual(shortcuts['clipboard'],'Meta+Shift+V')
+    def test_unsafe_clipboard_shortcut_is_migrated(self):
+        (self.root/'settings.json').write_text(json.dumps({'shortcuts':{
+            'capture':'F10','capture_ctrl_shift_alt':'Ctrl+Shift+Alt+F10',
+            'clipboard':'Ctrl+Alt+F10'}}),encoding='utf-8')
+        shortcuts=Config(self.root).get('shortcuts')
+        self.assertEqual(shortcuts['clipboard'],'Meta+Shift+V')
+        self.assertNotIn('capture_ctrl_shift_alt',shortcuts)
     def test_language_round_trip(self):
         config=Config(self.root);config.save(language='ru')
         self.assertEqual(Config(self.root).get('language'),'ru')

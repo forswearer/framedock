@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.14.0
+Version:        2.14.1
 Release:        1%{?dist}
 Summary:        Local screenshot library with Discord delivery and OCR search
 License:        Proprietary
@@ -56,11 +56,16 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.14.1-1
+- Replace the unsafe Ctrl+Alt+F10 clipboard shortcut with Meta+Shift+V.
+- Keep the old Ctrl+Alt+F10 combination away from the app because it switches Linux VTs.
+- Read clipboard images from more MIME types and file/HTML fallbacks.
+
 * Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.14.0-1
 - Capture through KWin ScreenShot2 for much lower screenshot latency.
 - Keep F10 working with Shift, Ctrl and Ctrl+Shift held.
 - Move region/review/quick shortcuts to F9/F8/F7.
-- Paste an image from the clipboard with Ctrl+Alt+F10, a header button or the tray.
+- Paste an image from the clipboard with Meta+Shift+V, a header button or the tray.
 - Add a collection manager and New collection action when moving photos.
 - Move headset and themes into Settings; remove the lock and rail restart buttons.
 

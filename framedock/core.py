@@ -33,9 +33,9 @@ DEFAULTS = {
     'shortcuts': {
         'capture': 'F10', 'capture_shift': 'Shift+F10', 'capture_ctrl': 'Ctrl+F10',
         'capture_ctrl_shift': 'Ctrl+Shift+F10', 'capture_alt': 'Alt+F10',
-        'capture_shift_alt': 'Shift+Alt+F10', 'capture_ctrl_shift_alt': 'Ctrl+Shift+Alt+F10',
+        'capture_shift_alt': 'Shift+Alt+F10',
         'capture_meta': 'Meta+F10', 'region': 'F9', 'review': 'F8',
-        'quick': 'F7', 'clipboard': 'Ctrl+Alt+F10',
+        'quick': 'F7', 'clipboard': 'Meta+Shift+V',
     },
     'language': 'en', 'legacy_import_dir': '', 'window_geometry': '',
     'ocr_enabled': True, 'ocr_languages': '',
@@ -365,6 +365,10 @@ class Config:
                 all(_as_text(shortcuts.get(key)) == value for key, value in legacy.items())
                 and not _as_text(shortcuts.get('clipboard'))):
             shortcuts = {}
+        # Ctrl+Alt+F10 is a Linux VT switch, not a safe application shortcut.
+        if _as_text(shortcuts.get('clipboard')) in ('Ctrl+Alt+F10', 'Ctrl+C+F10'):
+            shortcuts['clipboard'] = 'Meta+Shift+V'
+        shortcuts.pop('capture_ctrl_shift_alt', None)
         data['shortcuts'] = {
             key: (_as_text(shortcuts.get(key)) or default)
             for key, default in DEFAULTS['shortcuts'].items()
