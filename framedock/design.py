@@ -69,6 +69,8 @@ PATHS={
  'heading':'<path d="M6 4v16M18 4v16M6 12h12"/>',
  'numbered':'<path d="M10 6h10M10 12h10M10 18h10M4 4h1v4M3 8h3M3 16h2l-2 2h2"/>',
  'clipboard':'<rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V3h6v2M9 10h6M9 14h6"/>',
+ 'clock':'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+ 'inbox':'<path d="M4 5h16v14H4zM4 12h4l2 2h4l2-2h4"/>',
  'external':'<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4"/>',
 }
 

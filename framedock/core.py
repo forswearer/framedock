@@ -37,7 +37,7 @@ DEFAULTS = {
         'capture_meta': 'Meta+F10', 'region': 'F9', 'review': 'F8',
         'quick': 'F7', 'clipboard': 'Meta+Shift+V',
     },
-    'language': 'en', 'legacy_import_dir': '', 'window_geometry': '',
+    'recent_days': 30, 'language': 'en', 'legacy_import_dir': '', 'window_geometry': '',
     'ocr_enabled': True, 'ocr_languages': '',
 }
 
@@ -354,6 +354,9 @@ class Config:
         data['player'] = _as_text(data.get('player')) or DEFAULTS['player']
         data['up_action'] = _as_choice(data.get('up_action'), MEDIA_ACTIONS, DEFAULTS['up_action'])
         data['down_action'] = _as_choice(data.get('down_action'), MEDIA_ACTIONS, DEFAULTS['down_action'])
+        try: recent_days=int(data.get('recent_days',30))
+        except (TypeError,ValueError): recent_days=30
+        data['recent_days'] = recent_days if recent_days in (7,30,180,365) else 30
         data['language'] = 'ru' if str(data.get('language', '')).strip().lower() == 'ru' else 'en'
         languages = _as_text(data.get('ocr_languages')).replace(',', '+').replace(' ', '')
         data['ocr_languages'] = languages if re.fullmatch(r'[a-z0-9_+]{0,64}', languages) else ''
@@ -719,10 +722,10 @@ class Library:
             self._attach_tags(db, [result])
             self._attach_text(db, [result])
             return result
-    def rows(self, status='all', search='', order='newest', tag='', collection=''):
+    def rows(self, status='all', search='', order='newest', tag='', collection='', since=None):
         sql = 'SELECT * FROM images WHERE '
         params = []
-        if status == 'all': sql += "status!='trash'"
+        if status in ('all', 'recent'): sql += "status!='trash'"
         elif status == 'favorites': sql += "favorite=1 AND status!='trash'"
         elif status == 'queue': sql += "status IN ('queued','sending','failed','uncertain')"
         elif status == 'archive': sql += "status IN ('sent','archived')"
@@ -747,6 +750,9 @@ class Library:
         elif collection:
             sql += ' AND collection_id=?'
             params.append(str(collection))
+        if since is not None:
+            sql += ' AND created>=?'
+            params.append(float(since))
         direction = 'ASC' if order == 'oldest' else 'DESC'
         with self.connect() as db:
             result = [dict(r) for r in db.execute(sql + f' ORDER BY created {direction}', params)]
@@ -762,6 +768,10 @@ class Library:
     def favorite_count(self):
         with self.connect() as db:
             return db.execute("SELECT COUNT(*) FROM images WHERE favorite=1 AND status!='trash'").fetchone()[0]
+    def recent_count(self, days):
+        since=time.time()-int(days)*86400
+        with self.connect() as db:
+            return db.execute("SELECT COUNT(*) FROM images WHERE status!='trash' AND created>=?",(since,)).fetchone()[0]
     def update(self, item_id, **values):
         allowed = {'status','title','description','channel','message_id','error','attempts','retry_at','previous_status','favorite','source_url'}
         if not values or not set(values) <= allowed: raise ValueError('Invalid update')

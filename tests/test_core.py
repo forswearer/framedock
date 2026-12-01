@@ -178,6 +178,14 @@ class StoreTests(unittest.TestCase):
         restored=sqlite3.connect(target)
         self.assertEqual(restored.execute('SELECT COUNT(*) FROM images').fetchone()[0],len(self.db.rows('all')))
         restored.close()
+    def test_recent_rows_exclude_old_and_trashed_images(self):
+        import time
+        now=time.time()
+        fresh=self.root/'fresh.png';fresh.write_bytes(b'image');fresh_id=self.db.add(fresh,created=now-2*86400)
+        old=self.root/'old.png';old.write_bytes(b'image');self.db.add(old,created=now-40*86400)
+        trashed=self.root/'trashed.png';trashed.write_bytes(b'image');trashed_id=self.db.add(trashed,created=now-1*86400);self.db.trash([trashed_id])
+        rows=self.db.rows('recent',since=now-7*86400)
+        self.assertEqual([row['id'] for row in rows],[fresh_id])
     def test_full_snapshot_restores_files_and_metadata(self):
         import hashlib
         item=self.add('snapshot.png');self.db.set_tags(item,['keep']);self.db.update(item,description='note',favorite=1)
@@ -279,6 +287,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.get('shortcuts')['region'],'F9')
         self.assertEqual(config.get('accent_override'),'')
         self.assertEqual(config.get('double_interval'),600)
+    def test_recent_days_is_validated(self):
+        config=Config(self.root);config.save(recent_days=7)
+        self.assertEqual(Config(self.root).get('recent_days'),7)
+        config.save(recent_days=999)
+        self.assertEqual(Config(self.root).get('recent_days'),30)
     def test_old_shortcut_defaults_are_migrated(self):
         (self.root/'settings.json').write_text(json.dumps({'shortcuts':{
             'capture':'F10','region':'Shift+F10','review':'Ctrl+F10','quick':'Ctrl+Shift+F10'}}),encoding='utf-8')

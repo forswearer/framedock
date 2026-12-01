@@ -123,7 +123,7 @@ class AdaptiveGrid(QListWidget):
     def contextMenuEvent(self,event):self.owner.grid_context_menu(event)
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Delete:
-            if self.owner.current_filter!='trash':self.owner.trash_selected()
+            if self.owner.active_view!='trash':self.owner.trash_selected()
             elif self.owner.selected:self.owner.empty_trash(self.owner.selected)
             return
         if event.key() in (Qt.Key_Return,Qt.Key_Enter):self.owner.open_image();return
@@ -170,6 +170,8 @@ class EmptyState(QWidget):
                 'queue':('refresh','Очередь пуста','Снимки, ожидающие отправки, появятся здесь.',None,''),
                 'archive':('folder','Архив пуст','Отправленные снимки переходят сюда и остаются на диске.','capture','Снять снимок'),
                 'all':('grid','Библиотека пуста','Сделай первый снимок — он появится здесь.','capture','Снять снимок'),
+                'recent':('clock','Нет недавних снимков','За выбранный период снимков нет.','capture','Снять снимок'),
+                'unsorted':('folder','Нет несортированных','Снимки без коллекции появятся здесь.','capture','Снять снимок'),
                 'favorites':('star','В избранном пусто','Отмечай снимки звездой в инспекторе.',None,''),
                 'trash':('trash','Корзина пуста','Удалённые снимки можно восстановить отсюда.',None,''),
             }
@@ -424,12 +426,12 @@ class Window(QMainWindow):
     def __init__(self,config,library,services=True):
         super().__init__();set_language(config.get('language'));self.setAcceptDrops(True)
         self.config=config;self.library=library;self.services=services
-        self.colors=THEMES['studio'].copy();self.current_filter='inbox';self.selected=[];self.tasks=set();self.closing=False
+        self.colors=THEMES['studio'].copy();self.current_filter='inbox';self.active_view='inbox';self.recent_days=self.config.get('recent_days',30);self.selected=[];self.tasks=set();self.closing=False
         self.last_signature=None;self.last_revision=None;self._updating_selection=False;self._draft_ids=[];self.notes_drafts={};self._restart_requested=False;self.channels_loading=False
         self.active_tag='';self.active_tag_name='';self._tags_dirty=False;self.storage_active=False;self.ocr_indexing=False
         self.active_collection='';self.collection_buttons={};self.collection_colors={};self.collection_names={}
         self.select_mode=False
-        self._network_status='';self.icon_buttons=[];self.nav_buttons={};self.filter_buttons={};self.theme_cards={}
+        self._network_status='';self.icon_buttons=[];self.nav_buttons={};self.view_buttons={};self.nav_icon_items=[];self.theme_cards={}
         self.discord_import_worker=None;self.discord_import_progress=None
         self.tray=None;self.tray_available=False
         self.thumbnail_pool=QThreadPool(self);self.thumbnail_pool.setMaxThreadCount(max(2,min(4,(os.cpu_count() or 2)//2)));self.thumbnail_pending=set();self.thumbnail_tasks=set();self._closing_thumbnails=False;self.thumbnail_failures=set();self.thumbnail_meta={}
@@ -515,6 +517,12 @@ class Window(QMainWindow):
         QWidget {{ color:{c['text']}; font-family:"Inter","Noto Sans"; font-size:14px; }}
         QMainWindow,QDialog {{ background:{c['bg']}; }}
         QFrame#rail {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:23px; }}
+        QFrame#galleryNav {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:16px; }}
+        QPushButton#navItem {{ background:transparent; color:{c['muted']}; border:1px solid transparent; border-radius:8px; padding:7px 10px; text-align:left; font-weight:500; }}
+        QPushButton#navItem:hover {{ color:{c['text']}; background:{c['input']}; }}
+        QPushButton#navItem:checked {{ color:{c['accent']}; background:{c['soft']}; border-color:transparent; font-weight:600; }}
+        QLabel#navSection {{ color:{c['muted']}; font-size:11px; font-weight:600; padding:13px 8px 4px 8px; }}
+        QComboBox#recentRange {{ background:{c['input']}; border:1px solid {c['line_soft']}; border-radius:8px; padding:5px 8px; margin-left:24px; font-size:12px; }}
         QFrame#inspector,QFrame#section {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:19px; }}
         QFrame#emptyIcon {{ background:{c['soft']}; border:0; border-radius:36px; }}
         QFrame#divider {{ background:{c['line']}; border:0; }}
@@ -698,40 +706,97 @@ class Window(QMainWindow):
         else:name=''
         if key==self.active_tag and name==self.active_tag_name:return
         self.active_tag=key;self.active_tag_name=name;self.update_tag_button();self.last_rendered_filter=None;self.refresh(force=True)
-    def collection_entries(self):
-        total=sum(value for key,value in self.library.counts().items() if key!='trash')
+    def _nav_button(self,key,label,icon=None,count=0,color=None):
+        b=QPushButton();b.setObjectName('navItem');b.setCheckable(True);b.setCursor(Qt.PointingHandCursor)
+        b.setText(f'{label}  {count}' if count else label)
+        if color:
+            b.setIcon(dot_icon(color,9));b.setIconSize(QSize(11,11))
+        elif icon:
+            b.setIcon(glyph(icon,self.colors['muted'],16));b.setIconSize(QSize(16,16));self.nav_icon_items.append((b,icon))
+        b.clicked.connect(lambda checked=False,k=key:self.set_view(k))
+        self.view_buttons[key]=b
+        return b
+    def _make_gallery_nav(self):
+        frame=QFrame();frame.setObjectName('galleryNav');frame.setFixedWidth(214)
+        outer=QVBoxLayout(frame);outer.setContentsMargins(10,12,10,12);outer.setSpacing(0)
+        scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QFrame.NoFrame);scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(0,0,0,0);layout.setSpacing(2)
+        layout.addWidget(label(tr('Библиотека'),'navSection'))
+        layout.addWidget(self._nav_button('recent',tr('Недавние'),'clock'))
+        self.recent_range=QComboBox();self.recent_range.setObjectName('recentRange')
+        for title,days in [('За неделю',7),('За месяц',30),('За 6 месяцев',180),('За год',365)]:self.recent_range.addItem(tr(title),days)
+        self.recent_range.setCurrentIndex(max(0,self.recent_range.findData(self.recent_days)))
+        self.recent_range.currentIndexChanged.connect(self.recent_range_changed)
+        layout.addWidget(self.recent_range)
+        for key,title,icon in [('all','Все фото','grid'),('unsorted','Несортированные','folder'),('favorites','Избранное','star'),('trash','Корзина','trash')]:
+            layout.addWidget(self._nav_button(key,tr(title),icon))
+        head=QHBoxLayout();head.setSpacing(4);head.addWidget(label(tr('Коллекции'),'navSection'),1)
+        self.collection_add=self.icon_button('plus',tr('Новая коллекция'),lambda:self.add_collection_dialog(),26);head.addWidget(self.collection_add)
+        self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,26);head.addWidget(self.collection_manage)
+        layout.addLayout(head)
+        self.collection_list_layout=QVBoxLayout();self.collection_list_layout.setContentsMargins(0,0,0,0);self.collection_list_layout.setSpacing(2);layout.addLayout(self.collection_list_layout)
+        layout.addWidget(label('Discord','navSection'))
+        for key,title,icon in [('inbox','Новые','inbox'),('queue','В очереди','refresh'),('archive','Архив','storage')]:
+            layout.addWidget(self._nav_button(key,tr(title),icon))
+        layout.addStretch()
+        scroll.setWidget(inner);outer.addWidget(scroll)
+        return frame
+    def recent_range_changed(self,*args):
+        days=int(self.recent_range.currentData() or 30)
+        if days not in (7,30,180,365): days=30
+        self.recent_days=days;self.config.save(recent_days=days)
+        if getattr(self,'active_view','')!='recent':self.set_view('recent')
+        else:self.refresh(force=True)
+    def rebuild_collection_buttons(self):
+        if not hasattr(self,'collection_list_layout'):return
+        while self.collection_list_layout.count():
+            item=self.collection_list_layout.takeAt(0);widget=item.widget()
+            if widget:widget.deleteLater()
+        for key in [key for key in self.view_buttons if key.startswith('collection:')]:del self.view_buttons[key]
+        self.collection_buttons={}
         collections=self.library.collections()
         self.collection_colors={collection['id']:collection['color'] for collection in collections}
         self.collection_names={collection['id']:collection['name'] for collection in collections}
-        entries=[('',tr('Все фото'),'#9aa3ad',total),
-                 ('__none__',tr('Без коллекции'),'#6b7280',self.library.uncategorized_count())]
-        entries+=[(collection['id'],collection['name'],collection['color'],collection['count']) for collection in collections]
-        return entries
-    def rebuild_collection_buttons(self):
-        if not hasattr(self,'collection_button'):return
-        self.collection_entries_cache=self.collection_entries()
-        self.update_collection_button()
+        for collection in collections:
+            key='collection:'+collection['id']
+            b=self._nav_button(key,collection['name'],count=collection['count'],color=collection['color'])
+            self.collection_buttons[key]=b;self.collection_list_layout.addWidget(b)
+        self.update_view_buttons()
     def update_collection_numbers(self):
-        self.rebuild_collection_buttons()
-    def update_collection_button(self):
-        entries=getattr(self,'collection_entries_cache',None) or self.collection_entries()
-        entry=next((item for item in entries if item[0]==self.active_collection),entries[0])
-        collection_id,name,color,count=entry
-        self.collection_button.setIcon(dot_icon(color,10));self.collection_button.setIconSize(QSize(12,12))
-        self.collection_button.setText(f'{name}  {count}  ▾' if count else f'{name}  ▾')
-        self.collection_button.setToolTip(tr('Выбрать коллекцию'))
+        if not hasattr(self,'collection_buttons'):return
+        collections=self.library.collections()
+        keys={f'collection:{c["id"]}' for c in collections}
+        if {key for key in self.view_buttons if key.startswith('collection:')}!=keys:
+            self.rebuild_collection_buttons();return
+        self.collection_colors={collection['id']:collection['color'] for collection in collections}
+        self.collection_names={collection['id']:collection['name'] for collection in collections}
+        for collection in collections:
+            b=self.collection_buttons.get('collection:'+collection['id'])
+            if b:b.setText(f"{collection['name']}  {collection['count']}" if collection['count'] else collection['name'])
+        self.update_view_buttons()
+    def update_view_buttons(self):
+        counts=self.library.counts();total=sum(value for key,value in counts.items() if key!='trash')
+        values={
+            'all':total,'unsorted':self.library.uncategorized_count(),'favorites':self.library.favorite_count(),
+            'trash':counts.get('trash',0),'inbox':counts.get('inbox',0),
+            'queue':sum(counts.get(s,0) for s in ['queued','sending','failed','uncertain']),
+            'archive':counts.get('sent',0)+counts.get('archived',0),'recent':self.library.recent_count(self.recent_days),
+        }
+        labels={'recent':'Недавние','all':'Все фото','unsorted':'Несортированные','favorites':'Избранное','trash':'Корзина','inbox':'Новые','queue':'В очереди','archive':'Архив'}
+        for key,title in labels.items():
+            b=self.view_buttons.get(key)
+            if b:
+                value=values.get(key,0);b.setText(f'{tr(title)}  {value}' if value else tr(title))
+        for key,b in self.view_buttons.items():b.setChecked(key==self.active_view)
+        if hasattr(self,'view_heading'):
+            if self.active_view=='recent':title=f"{tr('Недавние')} · {self.recent_range.currentText()}"
+            elif self.active_view=='unsorted':title=tr('Несортированные')
+            elif self.active_view.startswith('collection:'):
+                title=self.collection_names.get(self.active_view.split(':',1)[1],tr('Все фото'))
+            else:title=tr(labels.get(self.active_view,self.active_view))
+            self.view_heading.setText(title)
     def update_collection_button_states(self):
-        self.update_collection_button()
-    def show_collection_menu(self):
-        menu=QMenu(self)
-        for collection_id,name,color,count in self.collection_entries():
-            action=menu.addAction(dot_icon(color,10),f'{name}  {count}' if count else name)
-            action.setCheckable(True);action.setChecked(collection_id==self.active_collection)
-            action.triggered.connect(lambda checked=False,cid=collection_id:self.show_collection(cid))
-        menu.addSeparator()
-        menu.addAction(tr('Новая коллекция…'),lambda:self.add_collection_dialog())
-        menu.addAction(tr('Управление коллекциями…'),self.manage_collections)
-        menu.exec(self.collection_button.mapToGlobal(QPoint(0,self.collection_button.height()+4)))
+        self.update_view_buttons()
     def active_collection_name(self):
         if self.active_collection=='__none__':return tr('Без коллекции')
         collection=next((c for c in self.library.collections() if c['id']==self.active_collection),None)
@@ -770,14 +835,10 @@ class Window(QMainWindow):
         elif chosen in actions:self.move_selected_to_collection(actions[chosen])
     def show_collection(self,collection_id):
         collection_id=str(collection_id or '')
-        if collection_id and collection_id!='__none__' and not any(c['id']==collection_id for c in self.library.collections()):
-            collection_id=''
-        if collection_id!=self.active_collection:
-            self.active_collection=collection_id;self.last_rendered_filter=None
-        self.update_collection_button_states()
-        if not self.gallery_active() or self.current_filter!='all':
-            self.current_filter='all';self.show_gallery('all')
-        else:self.refresh(force=True)
+        if collection_id=='__none__':return self.set_view('unsorted')
+        if not collection_id:return self.set_view('all')
+        if not any(c['id']==collection_id for c in self.library.collections()):return self.set_view('all')
+        self.set_view('collection:'+collection_id)
     def move_selected_to_collection(self,collection_id):
         if not self.selected:return
         try:self.library.set_collection(self.selected,collection_id)
@@ -1085,16 +1146,8 @@ class Window(QMainWindow):
         self.capture_menu.addSeparator()
         self.capture_menu.addAction(tr('Настройки снимков…'),lambda:self.show_page('settings'))
         capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(150);capture_button.clicked.connect(lambda checked=False:self.take('capture'));header.addWidget(capture_button);v.addLayout(header)
-        collection_row=QHBoxLayout();collection_row.setSpacing(8)
-        collection_row.addWidget(label(tr('Коллекции'),'muted'))
-        self.collection_button=QPushButton();self.collection_button.setObjectName('collectionTab');self.collection_button.setCursor(Qt.PointingHandCursor);self.collection_button.setMinimumWidth(210);self.collection_button.setMaximumWidth(360);self.collection_button.clicked.connect(self.show_collection_menu);collection_row.addWidget(self.collection_button)
-        self.collection_add=self.icon_button('plus',tr('Новая коллекция'),lambda:self.add_collection_dialog(),32);collection_row.addWidget(self.collection_add)
-        self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,32);collection_row.addWidget(self.collection_manage);collection_row.addStretch()
-        v.addLayout(collection_row)
         bar=QHBoxLayout();bar.setSpacing(4)
-        for key,title in [('inbox','Новые'),('queue','В очереди'),('archive','Архив'),('all','Все'),('favorites','Избранное'),('trash','Корзина')]:
-            b=button(tr(title),lambda checked=False,k=key:self.show_gallery(k));b.setObjectName('filter');b.setCheckable(True);self.filter_buttons[key]=b;bar.addWidget(b)
-        bar.addStretch();self.sort_button=button(tr('Сначала новые'),self.toggle_sort);self.sort_button.setObjectName('link');bar.addWidget(self.sort_button)
+        self.view_heading=label('','cardtitle');bar.addWidget(self.view_heading);bar.addSpacing(10);bar.addStretch();self.sort_button=button(tr('Сначала новые'),self.toggle_sort);self.sort_button.setObjectName('link');bar.addWidget(self.sort_button)
         self.group_button=button(tr('По датам'),self.toggle_group);self.group_button.setObjectName('link');self.group_button.setCheckable(True);bar.addWidget(self.group_button)
         self.tag_button=button(tr('Теги'),self.show_tag_menu);self.tag_button.setObjectName('link');self.tag_button.setCheckable(True);bar.addWidget(self.tag_button)
         self.empty_trash_button=self.icon_button('trash',tr('Очистить корзину'),self.empty_trash,32);self.empty_trash_button.hide();bar.addWidget(self.empty_trash_button);bar.addSpacing(4)
@@ -1102,7 +1155,9 @@ class Window(QMainWindow):
         self.search=QLineEdit();self.search.setPlaceholderText(tr('Название, текст, теги…'));self.search.setFixedWidth(210);self.search.setClearButtonEnabled(False);self.search.addAction(glyph('search'),QLineEdit.LeadingPosition);self.search.setAccessibleName(tr('Поиск'))
         self.search_clear=QAction(glyph('close'),'',self);self.search_clear.setToolTip(tr('Сбросить поиск'));self.search_clear.triggered.connect(self.search.clear)
         self.search.addAction(self.search_clear,QLineEdit.TrailingPosition);self.search_clear.setVisible(False)
-        self.search.textChanged.connect(self.search_changed);bar.addWidget(self.search);v.addLayout(bar)
+        self.search.textChanged.connect(self.search_changed);bar.addWidget(self.search)
+        content=QHBoxLayout();content.setSpacing(20);content.addWidget(self._make_gallery_nav())
+        right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(0,0,0,0);right_layout.setSpacing(14);right_layout.addLayout(bar)
         self.gallery_body=GalleryBody();body=QHBoxLayout(self.gallery_body);body.setContentsMargins(0,0,0,0);body.setSpacing(20);self.drop_overlay=self.gallery_body.overlay
         self.grid=AdaptiveGrid(self);self.grid.setViewMode(QListWidget.IconMode);self.grid.setResizeMode(QListWidget.Adjust);self.grid.setMovement(QListWidget.Static)
         self.grid.setSelectionMode(QAbstractItemView.ExtendedSelection);self.grid.setUniformItemSizes(False);self.grid.setMouseTracking(True);self.grid.setSpacing(0);self.grid.setItemDelegate(Cards(self))
@@ -1161,7 +1216,7 @@ class Window(QMainWindow):
         self.inspector_stack.setCurrentIndex(0)
         wrapper=QWidget();wrapper_layout=QVBoxLayout(wrapper);wrapper_layout.setContentsMargins(0,0,0,0);wrapper_layout.addWidget(self.inspector_stack);wrapper_layout.addStretch()
         self.inspector=QScrollArea();self.inspector.setWidgetResizable(True);self.inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.inspector.setFixedWidth(320);self.inspector.setWidget(wrapper);body.addWidget(self.inspector)
-        v.addWidget(self.gallery_body,1);self.add_page('gallery',page)
+        right_layout.addWidget(self.gallery_body,1);content.addWidget(right,1);v.addLayout(content,1);self.add_page('gallery',page)
     def make_notes(self):
         self.notes_page=NotesPage(self.config,self)
         self.add_page('notes',self.notes_page)
@@ -1582,11 +1637,28 @@ class Window(QMainWindow):
         for k,b in self.nav_buttons.items():b.setChecked(k==key)
         self.apply_theme()
     def show_gallery(self,key):
-        self.flush_metadata();self.flush_tags();self.current_filter=key;self.stack.setCurrentIndex(self.pages['gallery']);self.setWindowTitle(tr('Снимки'))
-        for k,b in self.nav_buttons.items():b.setChecked(k=='gallery')
-        for k,b in self.filter_buttons.items():b.setChecked(k==key)
+        self.set_view(key)
+    def set_view(self,view):
+        key=str(view or 'all')
+        if key.startswith('collection:'):
+            collection_id=key.split(':',1)[1]
+            if not any(c['id']==collection_id for c in self.library.collections()):key='all'
+        self.flush_metadata();self.flush_tags()
+        self.active_view=key
+        if key=='recent':
+            self.current_filter='recent';self.active_collection=''
+        elif key=='unsorted':
+            self.current_filter='all';self.active_collection='__none__'
+        elif key.startswith('collection:'):
+            self.current_filter='all';self.active_collection=key.split(':',1)[1]
+        else:
+            self.current_filter=key;self.active_collection=''
         if self.active_tag:
             self.active_tag='';self.active_tag_name='';self.update_tag_button()
+        self.stack.setCurrentIndex(self.pages['gallery']);self.setWindowTitle(tr('Снимки'))
+        for k,b in self.nav_buttons.items():b.setChecked(k=='gallery')
+        self.update_collection_button_states()
+        self.last_rendered_filter=None
         self.refresh(force=True)
     def refresh(self,force=False):
         revision=self.library.revision()
@@ -1594,11 +1666,14 @@ class Window(QMainWindow):
         self.flush_metadata()
         if self.active_tag and not any(tag['key']==self.active_tag for tag in self.library.tags()):
             self.active_tag='';self.active_tag_name=''
-        if self.active_collection and self.active_collection!='__none__' and not any(c['id']==self.active_collection for c in self.library.collections()):
-            self.active_collection='';self.update_collection_button_states()
+        if self.active_view.startswith('collection:'):
+            collection_id=self.active_view.split(':',1)[1]
+            if not any(c['id']==collection_id for c in self.library.collections()):
+                self.active_view='all';self.current_filter='all';self.active_collection=''
         self.last_revision=self.library.revision();order=self.config.get('sort_order','newest')
-        rows=self.library.rows(self.current_filter,self.search.text(),order,self.active_tag,self.active_collection)
-        scroll_value=0 if getattr(self,'last_rendered_filter',self.current_filter)!=self.current_filter else self.grid.verticalScrollBar().value()
+        since=time.time()-self.recent_days*86400 if self.current_filter=='recent' else None
+        rows=self.library.rows(self.current_filter,self.search.text(),order,self.active_tag,self.active_collection,since=since)
+        scroll_value=0 if getattr(self,'last_rendered_filter',self.active_view)!=self.active_view else self.grid.verticalScrollBar().value()
         selected_ids={x.data(Qt.UserRole)['id'] for x in self.grid.selectedItems() if x.data(Qt.UserRole)}
         self.grid.blockSignals(True);self.grid.clear();last_day=None;grouped=bool(self.config.get('group_by_day',True))
         for row in rows:
@@ -1612,14 +1687,16 @@ class Window(QMainWindow):
             tip=row['name']+'\n'+tr(STATUS[row['status']])+('\n'+collection_name if collection_name else '')+('\n'+tags if tags else '')+('\n'+row['ocr_snippet'] if row.get('ocr_snippet') else '')
             item.setToolTip(tip);self.grid.addItem(item)
             if row['id'] in selected_ids:item.setSelected(True)
-        self.grid.blockSignals(False);self.last_rendered_filter=self.current_filter;self.empty.update_state(self.current_filter,self.search.text(),self.active_tag_name or self.active_tag,self.active_collection,self.active_collection_name());self.empty.setVisible(not rows);self.grid.setVisible(bool(rows));self.selection_changed()
+        self.grid.blockSignals(False);self.last_rendered_filter=self.active_view
+        collection_id=self.active_collection if self.active_collection not in ('','__none__') else ''
+        empty_key='collection' if collection_id else self.active_view
+        self.empty.update_state(empty_key,self.search.text(),self.active_tag_name or self.active_tag,collection_id,self.active_collection_name())
+        self.empty.setVisible(not rows);self.grid.setVisible(bool(rows));self.selection_changed()
         QTimer.singleShot(0,lambda value=scroll_value:self.grid.verticalScrollBar().setValue(value))
-        counts=self.library.counts();all_count=sum(value for key,value in counts.items() if key!='trash');favorites=self.library.favorite_count()
-        for key,title,value in [('inbox','Новые',counts.get('inbox',0)),('queue','В очереди',sum(counts.get(s,0) for s in ['queued','sending','failed','uncertain'])),('archive','Архив',counts.get('sent',0)+counts.get('archived',0)),('all','Все',all_count),('favorites','Избранное',favorites),('trash','Корзина',counts.get('trash',0))]:
-            self.filter_buttons[key].setText(tr(title)+(f'  {value}' if value else ''))
+        counts=self.library.counts()
         self.update_tag_button()
         self.update_collection_numbers()
-        self.empty_trash_button.setVisible(self.current_filter=='trash' and counts.get('trash',0)>0)
+        self.empty_trash_button.setVisible(self.active_view=='trash' and counts.get('trash',0)>0)
     def selection_changed(self):
         self.flush_tags();self.flush_metadata();self._updating_selection=True
         rows=[x.data(Qt.UserRole) for x in self.grid.selectedItems()];self.selected=[x['id'] for x in rows]
@@ -1641,13 +1718,13 @@ class Window(QMainWindow):
             sendable=row['status'] in ('inbox','failed','queued','sending','uncertain');self.discord_box.setVisible(sendable)
             self.send.setEnabled(row['status'] in ('inbox','failed'));self.retry.setVisible(row['status'] in ('failed','uncertain'));self.cancel.setVisible(row['status'] in ('queued','failed'))
             self.edit_button.setEnabled(True);self.crop_button.setEnabled(True);self.copy_text_button.setEnabled(bool(row.get('ocr_snippet')))
-            self.trash_button.setEnabled(row['status'] not in ('sending','queued','uncertain'));self.trash_button.setToolTip(tr('Восстановить') if self.current_filter=='trash' else tr('В корзину'))
+            self.trash_button.setEnabled(row['status'] not in ('sending','queued','uncertain'));self.trash_button.setToolTip(tr('Восстановить') if self.active_view=='trash' else tr('В корзину'))
             text=(row.get('ocr_snippet') or '').strip();self.ocr_label.setText(trf('Текст: {value}',value=text) if text else '');self.ocr_label.setVisible(bool(text))
             self.error_label.setText(tr(row['error']));self.error_label.setVisible(bool(self.error_label.text()))
             self.tags_edit.setPlaceholderText(tr('Теги через запятую'));self.tags_edit.setEnabled(True);self._tags_dirty=False
         else:
             self.inspector_stack.setCurrentIndex(2);self.multi_title.setText(trf('Выбрано: {count}',count=len(rows)))
-            favorite=all(bool(row.get('favorite')) for row in rows);self.multi_favorite.setText(tr('Убрать из избранного') if favorite else tr('В избранное'));self.multi_trash.setText(tr('Восстановить') if self.current_filter=='trash' else tr('В корзину'))
+            favorite=all(bool(row.get('favorite')) for row in rows);self.multi_favorite.setText(tr('Убрать из избранного') if favorite else tr('В избранное'));self.multi_trash.setText(tr('Восстановить') if self.active_view=='trash' else tr('В корзину'))
         self._updating_selection=False
         self.inspector.verticalScrollBar().setValue(0)
         QTimer.singleShot(0,self.layout_cards)
@@ -1869,7 +1946,7 @@ class Window(QMainWindow):
                 self.library.update(r['id'],status='queued',retry_at=0,error='')
         self.refresh(force=True)
     def trash_selected(self):
-        if self.current_filter=='trash': self.library.restore(self.selected)
+        if self.active_view=='trash': self.library.restore(self.selected)
         else:self.library.trash(self.selected)
         self.refresh(force=True)
     def open_image(self,item=None):
@@ -1899,7 +1976,7 @@ class Window(QMainWindow):
         move.addSeparator()
         for collection in self.library.collections():
             action=move.addAction(collection['name']);action.setCheckable(True);action.setChecked(all((self.library.get(i) or {}).get('collection_id')==collection['id'] for i in self.selected));action.triggered.connect(lambda checked=False,cid=collection['id']:self.move_selected_to_collection(cid))
-        if self.current_filter=='trash':menu.addAction(tr('Удалить навсегда'),lambda:self.empty_trash(self.selected))
+        if self.active_view=='trash':menu.addAction(tr('Удалить навсегда'),lambda:self.empty_trash(self.selected))
         menu.addSeparator();menu.addAction(tr('Снять выделение'),self.grid.clearSelection)
         menu.exec(event.globalPos())
     def copy_image(self):
@@ -2032,7 +2109,7 @@ class Window(QMainWindow):
             if self.notes_page.root_stack.currentWidget() is self.notes_page.editor:
                 self.notes_page.close_editor()
             self.notes_page.search.setFocus(Qt.ShortcutFocusReason);self.notes_page.search.selectAll();return
-        self.show_gallery(self.current_filter);self.search.setFocus(Qt.ShortcutFocusReason);self.search.selectAll()
+        self.show_page('gallery');self.search.setFocus(Qt.ShortcutFocusReason);self.search.selectAll()
     def new_note_shortcut(self):
         if self.stack.currentIndex()==self.pages.get('notes'):self.notes_page.new_note()
     def hide_toast(self):

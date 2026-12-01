@@ -1,5 +1,5 @@
 {
-  "version": "2.15.0",
+  "version": "2.16.0",
   "measured": "2026-12-01",
   "environment": {
     "os": "Fedora 44 KDE / Wayland",
@@ -163,12 +163,12 @@
     "repeat_seconds": 9.0
   },
   "full_snapshot_live": {
-    "files": 801,
-    "bytes": 1156785446,
+    "files": 808,
+    "bytes": 1159363182,
     "missing": 0,
-    "restored_files": 800,
+    "restored_files": 808,
     "restored_collections": 20,
-    "restored_ocr_texts": 795,
+    "restored_ocr_texts": 797,
     "restored_notes": 2,
     "includes_notes": true
   },

@@ -119,6 +119,23 @@ class ChannelRefreshTests(unittest.TestCase):
     def test_rail_keeps_only_gallery_notes_and_settings(self):
         self.assertEqual(set(self.window.nav_buttons),{'gallery','notes','settings'})
         self.assertFalse(hasattr(self.window,'lock_overlay'))
+    def test_collection_and_library_views_are_exclusive(self):
+        collection_id=self.lib.add_collection('Games')
+        self.window.rebuild_collection_buttons()
+        self.window.show_collection(collection_id)
+        self.assertEqual(self.window.active_view,'collection:'+collection_id)
+        self.assertEqual(self.window.current_filter,'all')
+        self.assertEqual(self.window.active_collection,collection_id)
+        self.assertTrue(self.window.view_buttons['collection:'+collection_id].isChecked())
+        self.window.show_gallery('all')
+        self.assertEqual(self.window.active_view,'all')
+        self.assertEqual(self.window.active_collection,'')
+        self.assertTrue(self.window.view_buttons['all'].isChecked())
+        self.assertFalse(self.window.view_buttons['collection:'+collection_id].isChecked())
+        self.window.show_gallery('recent')
+        self.assertEqual(self.window.active_view,'recent')
+        self.assertEqual(self.window.current_filter,'recent')
+        self.assertTrue(self.window.view_buttons['recent'].isChecked())
     def test_tag_editor_filters_and_search_finds_tags(self):
         path=Path(self.temp.name)/'tagged.png';path.write_bytes(b'image');item_id=self.lib.add(path)
         self.lib.set_tags(item_id,['Work','Home']);self.window.refresh(force=True)
