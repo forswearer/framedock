@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.14.1
+Version:        2.15.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with Discord delivery and OCR search
 License:        Proprietary
@@ -56,6 +56,12 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.15.0-1
+- Re-register global shortcuts so physical F10 and modifier keys work after restarts.
+- Add a built-in frozen-screen region selector and a capture-mode menu.
+- Replace scrolling collection chips with a collection menu and status tabs.
+- Keep Meta+Shift+V clipboard paste and migrate away the unsafe Ctrl+Alt+F10 VT shortcut.
+
 * Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.14.1-1
 - Replace the unsafe Ctrl+Alt+F10 clipboard shortcut with Meta+Shift+V.
 - Keep the old Ctrl+Alt+F10 combination away from the app because it switches Linux VTs.

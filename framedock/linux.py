@@ -10,6 +10,57 @@ from PySide6.QtDBus import QDBusConnection, QDBusMessage
 from .core import Gesture, APP_ID
 from .i18n import tr
 
+def kwin_capture(scope='workspace'):
+    """Capture through KWin ScreenShot2 and return a QImage.
+
+    scope: workspace (all screens), screen (active screen), window (active window).
+    Raises on any DBus or image-format problem so callers can fall back.
+    """
+    import dbus, os
+    from PySide6.QtGui import QImage
+    bus=dbus.SessionBus()
+    obj=bus.get_object('org.kde.KWin','/org/kde/KWin/ScreenShot2')
+    iface=dbus.Interface(obj,'org.kde.KWin.ScreenShot2')
+    options={'include-cursor':dbus.Boolean(False),'native-resolution':dbus.Boolean(True)}
+    read_fd,write_fd=os.pipe()
+    try:
+        if scope=='screen':
+            results=iface.CaptureActiveScreen(options,dbus.types.UnixFd(write_fd),timeout=5)
+        elif scope=='window':
+            results=iface.CaptureActiveWindow(options,dbus.types.UnixFd(write_fd),timeout=5)
+        else:
+            results=iface.CaptureWorkspace(options,dbus.types.UnixFd(write_fd),timeout=5)
+    finally:
+        try: os.close(write_fd)
+        except OSError: pass
+    try:
+        if str(results.get('type',''))!='raw': raise RuntimeError('not a raw image')
+        width=int(results.get('width',0)); height=int(results.get('height',0))
+        stride=int(results.get('stride',width*4)); code=int(results.get('format',0))
+        formats={
+            4:QImage.Format_RGB32, 5:QImage.Format_ARGB32,
+            6:QImage.Format_ARGB32_Premultiplied, 13:QImage.Format_RGB888,
+            16:QImage.Format_RGBX8888, 17:QImage.Format_RGBA8888,
+            18:QImage.Format_RGBA8888_Premultiplied,
+        }
+        if not width or not height or code not in formats:
+            raise RuntimeError('unsupported image format')
+        chunks=[]; deadline=time.monotonic()+5
+        while True:
+            remaining=max(0,deadline-time.monotonic())
+            ready,_,_=select.select([read_fd],[],[],remaining)
+            if not ready: raise RuntimeError('image read timed out')
+            chunk=os.read(read_fd,1<<20)
+            if not chunk: break
+            chunks.append(chunk)
+        data=b''.join(chunks)
+        if len(data)<stride*height: raise RuntimeError('short image data')
+        return QImage(data,width,height,stride,formats[code]).copy()
+    finally:
+        try: os.close(read_fd)
+        except OSError: pass
+
+
 class Capture(QObject):
     finished=Signal(str, bool)
     error=Signal(str)
@@ -49,55 +100,15 @@ class Capture(QObject):
             self.kwin_failed.emit(); return
         self.file_ready.emit(str(self.temp))
     def _kwin_image(self,mode):
-        import dbus, os
-        from PySide6.QtGui import QImage
-        bus=dbus.SessionBus()
-        obj=bus.get_object('org.kde.KWin','/org/kde/KWin/ScreenShot2')
-        iface=dbus.Interface(obj,'org.kde.KWin.ScreenShot2')
-        options={'include-cursor':dbus.Boolean(False),'native-resolution':dbus.Boolean(True)}
-        scope=self.config.get('capture_scope','fullscreen') if mode!='region' else 'fullscreen'
-        read_fd,write_fd=os.pipe()
-        try:
-            if scope=='current':
-                results=iface.CaptureActiveScreen(options,dbus.types.UnixFd(write_fd),timeout=5)
-            elif scope=='activewindow':
-                results=iface.CaptureActiveWindow(options,dbus.types.UnixFd(write_fd),timeout=5)
-            else:
-                results=iface.CaptureWorkspace(options,dbus.types.UnixFd(write_fd),timeout=5)
-        finally:
-            try: os.close(write_fd)
-            except OSError: pass
-        try:
-            if str(results.get('type',''))!='raw': raise RuntimeError('not a raw image')
-            width=int(results.get('width',0)); height=int(results.get('height',0))
-            stride=int(results.get('stride',width*4)); code=int(results.get('format',0))
-            formats={
-                4:QImage.Format_RGB32, 5:QImage.Format_ARGB32,
-                6:QImage.Format_ARGB32_Premultiplied, 13:QImage.Format_RGB888,
-                16:QImage.Format_RGBX8888, 17:QImage.Format_RGBA8888,
-                18:QImage.Format_RGBA8888_Premultiplied,
-            }
-            if not width or not height or code not in formats:
-                raise RuntimeError('unsupported image format')
-            chunks=[]; deadline=time.monotonic()+5
-            while True:
-                remaining=max(0,deadline-time.monotonic())
-                ready,_,_=select.select([read_fd],[],[],remaining)
-                if not ready: raise RuntimeError('image read timed out')
-                chunk=os.read(read_fd,1<<20)
-                if not chunk: break
-                chunks.append(chunk)
-            data=b''.join(chunks)
-            if len(data)<stride*height: raise RuntimeError('short image data')
-            return QImage(data,width,height,stride,formats[code]).copy()
-        finally:
-            try: os.close(read_fd)
-            except OSError: pass
+        if mode=='window': return kwin_capture('window')
+        scope={'fullscreen':'workspace','current':'screen','activewindow':'window'}.get(
+            self.config.get('capture_scope','fullscreen'),'workspace')
+        return kwin_capture(scope)
     def _fallback(self):
         if self.process is None:
             self._start_spectacle()
     def _start_spectacle(self):
-        option='--region' if self.mode=='region' else '--'+self.config.get('capture_scope','fullscreen')
+        option={'region':'--region','window':'--activewindow'}.get(self.mode,'--'+self.config.get('capture_scope','fullscreen'))
         self.process=QProcess(self)
         self.process.setProgram('spectacle')
         self.process.setArguments(['--background','--nonotify',option,'--output',str(self.temp)])
@@ -183,11 +194,19 @@ class Shortcuts(QObject):
                 old={QKeySequence(item)[0].toCombined() for item in legacy.get(action,set()) if QKeySequence(item).count()}
                 # Keep a shortcut changed by the user in System Settings; only
                 # apply our default when the action is new or still has the old one.
-                if not current or current==[key] or (old and set(current)<=old):
-                    if key: self.iface.setForeignShortcut(ids,dbus.Array([key],signature='i'))
+                effective=key
+                if current and current!=[key] and not (old and set(current)<=old): effective=current[0]
+                # setForeignShortcut leaves the action inactive. Re-registering
+                # with setShortcut clears that state and makes physical keys work.
+                if effective:
+                    try: self.iface.unRegister(ids)
+                    except Exception: pass
+                    self.iface.doRegister(ids)
+                    self.iface.setShortcut(ids,dbus.Array([effective],signature='i'),dbus.UInt32(2))
                     try: current=[int(item) for item in self.iface.shortcut(ids)]
                     except Exception: current=[]
-                    if not key or current!=[key]: failures.append(sequence)
+                    if current!=[effective]: failures.append(sequence)
+                else: failures.append(sequence)
                 self.components.append(ids)
             path=str(self.iface.getComponent(APP_ID))
             connected=QDBusConnection.sessionBus().connect('org.kde.kglobalaccel',path,'org.kde.kglobalaccel.Component',

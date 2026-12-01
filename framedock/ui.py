@@ -7,7 +7,7 @@ import uuid
 from collections import OrderedDict
 from pathlib import Path
 from PySide6.QtCore import Qt, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray
-from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QFont, QImageReader, QDesktopServices, QPixmapCache, QImage, QPainterPath, QKeySequence, QShortcut, QAction
+from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QFont, QImageReader, QDesktopServices, QPixmapCache, QImage, QPainterPath, QKeySequence, QShortcut, QAction, QCursor
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QLabel,QPushButton,QToolButton,QMenu,
     QLineEdit,QPlainTextEdit,QComboBox,QListWidget,QListWidgetItem,QAbstractItemView,QStackedWidget,QFrame,QFormLayout,
     QCheckBox,QSpinBox,QFileDialog,QMessageBox,QDialog,QDialogButtonBox,QLayout,QStyledItemDelegate,QStyle,QSystemTrayIcon,QScrollArea,QRubberBand,QGridLayout,QSlider,QColorDialog,QGraphicsOpacityEffect,QInputDialog,QSizePolicy,QProgressDialog)
@@ -17,7 +17,8 @@ from .discord_api import Discord, NetworkWorker, DiscordImportWorker
 from .editor import EditorDialog
 from .notes_ui import NotesPage
 from .i18n import LANGUAGES, get_language, set_language, tr, trf, file_count
-from .linux import Capture, Shortcuts, Headset
+from .linux import Capture, Shortcuts, Headset, kwin_capture
+from .region import RegionSelector
 
 from .design import THEMES, ALIASES, glyph, dot_icon, Backdrop, ThemeCard, Toggle
 
@@ -453,7 +454,7 @@ class Window(QMainWindow):
             except Exception:pass
         QPixmapCache.setCacheLimit(32*1024)
         self.prepare_thumbnail_cache()
-        self.capture=Capture(config,library);self.capture.finished.connect(self.captured);self.capture.error.connect(self.notice)
+        self.capture=Capture(config,library);self.capture.finished.connect(self.captured);self.capture.error.connect(self.notice);self.region_selector=None
         self.root=Backdrop(self);self.setCentralWidget(self.root);layout=QHBoxLayout(self.root);layout.setContentsMargins(16,16,24,16);layout.setSpacing(26)
         rail=QFrame();rail.setObjectName('rail');rail.setFixedWidth(70);nav=QVBoxLayout(rail);nav.setContentsMargins(10,18,10,14);nav.setSpacing(12)
         nav.addWidget(self.icon_button('camera',tr('Сохранить экран'),lambda:self.take('capture'),48,'hero'));nav.addSpacing(26)
@@ -547,6 +548,11 @@ class Window(QMainWindow):
         QToolButton#railButton:hover {{ background:{c['input']}; }}
         QToolButton#railButton:checked {{ background:{c['soft']}; }}
         QToolButton#hero {{ padding:0; border-radius:16px; }}
+        QPushButton#collectionTab {{ background:{c['input']}; color:{c['text']}; border:1px solid {c['line']}; border-radius:10px; padding:8px 14px; text-align:left; font-weight:600; }}
+        QPushButton#collectionTab:hover {{ background:{c['card']}; border-color:{c['accent']}; }}
+        QToolButton#shotButton {{ background:{c['accent']}; color:{c['ink']}; border:1px solid {c['accent']}; border-radius:11px; padding:9px 18px; font-weight:600; }}
+        QToolButton#shotButton:hover {{ background:{c['accent_hover']}; border-color:{c['accent_hover']}; }}
+        QToolButton#shotButton::menu-button {{ border-left:1px solid rgba(0,0,0,70); width:26px; }}
         QPushButton#filter {{ background:transparent; color:{c['muted']}; border:1px solid transparent; padding:9px 14px; border-radius:10px; }}
         QPushButton#filter:hover {{ color:{c['text']}; background:{c['input']}; }}
         QPushButton#filter:checked {{ color:{c['accent']}; background:{c['soft']}; border-color:transparent; font-weight:600; }}
@@ -692,40 +698,40 @@ class Window(QMainWindow):
         else:name=''
         if key==self.active_tag and name==self.active_tag_name:return
         self.active_tag=key;self.active_tag_name=name;self.update_tag_button();self.last_rendered_filter=None;self.refresh(force=True)
-    def _collection_button(self,collection_id,name,color,count):
-        b=button('',lambda checked=False,cid=collection_id:self.show_collection(cid));b.setObjectName('filter');b.setCheckable(True)
-        b.setSizePolicy(QSizePolicy.Maximum,QSizePolicy.Fixed)
-        b.setIcon(dot_icon(color));b.setIconSize(QSize(9,9));b.setProperty('collection_id',collection_id);b.setProperty('collection_name',name)
-        b.setText(f'{name}  {count}' if count else name)
-        b.setContextMenuPolicy(Qt.CustomContextMenu);b.customContextMenuRequested.connect(lambda pos,cid=collection_id,btn=b:self.collection_menu(cid,btn.mapToGlobal(pos)))
-        self.collection_layout.addWidget(b);return b
+    def collection_entries(self):
+        total=sum(value for key,value in self.library.counts().items() if key!='trash')
+        collections=self.library.collections()
+        self.collection_colors={collection['id']:collection['color'] for collection in collections}
+        self.collection_names={collection['id']:collection['name'] for collection in collections}
+        entries=[('',tr('Все фото'),'#9aa3ad',total),
+                 ('__none__',tr('Без коллекции'),'#6b7280',self.library.uncategorized_count())]
+        entries+=[(collection['id'],collection['name'],collection['color'],collection['count']) for collection in collections]
+        return entries
     def rebuild_collection_buttons(self):
-        if not hasattr(self,'collection_layout'):return
-        while self.collection_layout.count():
-            item=self.collection_layout.takeAt(0);widget=item.widget()
-            if widget:widget.deleteLater()
-        self.collection_buttons={}
-        total=sum(value for key,value in self.library.counts().items() if key!='trash')
-        self.collection_buttons['']=self._collection_button('',tr('Все фото'),'#9aa3ad',total)
-        self.collection_buttons['__none__']=self._collection_button('__none__',tr('Без коллекции'),'#6b7280',self.library.uncategorized_count())
-        collections=self.library.collections();self.collection_colors={collection['id']:collection['color'] for collection in collections};self.collection_names={collection['id']:collection['name'] for collection in collections}
-        for collection in collections:
-            self.collection_buttons[collection['id']]=self._collection_button(collection['id'],collection['name'],collection['color'],collection['count'])
-        self.collection_layout.addStretch(1)
-        self.update_collection_button_states()
+        if not hasattr(self,'collection_button'):return
+        self.collection_entries_cache=self.collection_entries()
+        self.update_collection_button()
     def update_collection_numbers(self):
-        if not getattr(self,'collection_buttons',None):return
-        total=sum(value for key,value in self.library.counts().items() if key!='trash')
-        collections=self.library.collections();self.collection_colors={collection['id']:collection['color'] for collection in collections};self.collection_names={collection['id']:collection['name'] for collection in collections}
-        values={'':total,'__none__':self.library.uncategorized_count()}
-        values.update({collection['id']:collection['count'] for collection in collections})
-        for collection_id,button in self.collection_buttons.items():
-            name=button.property('collection_name') or ''
-            count=values.get(collection_id,0)
-            button.setText(f'{name}  {count}' if count else name)
+        self.rebuild_collection_buttons()
+    def update_collection_button(self):
+        entries=getattr(self,'collection_entries_cache',None) or self.collection_entries()
+        entry=next((item for item in entries if item[0]==self.active_collection),entries[0])
+        collection_id,name,color,count=entry
+        self.collection_button.setIcon(dot_icon(color,10));self.collection_button.setIconSize(QSize(12,12))
+        self.collection_button.setText(f'{name}  {count}  ▾' if count else f'{name}  ▾')
+        self.collection_button.setToolTip(tr('Выбрать коллекцию'))
     def update_collection_button_states(self):
-        for collection_id,button in getattr(self,'collection_buttons',{}).items():
-            button.setChecked(collection_id==self.active_collection)
+        self.update_collection_button()
+    def show_collection_menu(self):
+        menu=QMenu(self)
+        for collection_id,name,color,count in self.collection_entries():
+            action=menu.addAction(dot_icon(color,10),f'{name}  {count}' if count else name)
+            action.setCheckable(True);action.setChecked(collection_id==self.active_collection)
+            action.triggered.connect(lambda checked=False,cid=collection_id:self.show_collection(cid))
+        menu.addSeparator()
+        menu.addAction(tr('Новая коллекция…'),lambda:self.add_collection_dialog())
+        menu.addAction(tr('Управление коллекциями…'),self.manage_collections)
+        menu.exec(self.collection_button.mapToGlobal(QPoint(0,self.collection_button.height()+4)))
     def active_collection_name(self):
         if self.active_collection=='__none__':return tr('Без коллекции')
         collection=next((c for c in self.library.collections() if c['id']==self.active_collection),None)
@@ -1071,16 +1077,19 @@ class Window(QMainWindow):
         self.reload_button=self.icon_button('refresh',tr('Обновить библиотеку'),self.refresh_library);header.addWidget(self.reload_button)
         self.storage_button=self.icon_button('storage',tr('Хранилище и дубликаты'),self.show_storage);header.addWidget(self.storage_button)
         header.addWidget(self.icon_button('folder',tr('Открыть папку'),lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.config.captures)))))
-        header.addWidget(self.icon_button('clipboard',tr('Вставить изображение из буфера (Meta+Shift+V)'),lambda:self.take('clipboard')))
-        header.addWidget(self.icon_button('region',tr('Фрагмент экрана (F9)'),lambda:self.take('region')))
-        capture_button=button(tr('Снимок'),lambda:self.take('capture'),True);capture_button.setMinimumWidth(116);capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));header.addWidget(capture_button);v.addLayout(header)
+        self.capture_menu=QMenu(self)
+        self.capture_menu.addAction(tr('Весь экран (F10)'),lambda:self.take('capture'))
+        self.capture_menu.addAction(tr('Область (F9)'),lambda:self.take('region'))
+        self.capture_menu.addAction(tr('Активное окно'),lambda:self.take('window'))
+        self.capture_menu.addAction(tr('Из буфера (Meta+Shift+V)'),lambda:self.take('clipboard'))
+        self.capture_menu.addSeparator()
+        self.capture_menu.addAction(tr('Настройки снимков…'),lambda:self.show_page('settings'))
+        capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(150);capture_button.clicked.connect(lambda checked=False:self.take('capture'));header.addWidget(capture_button);v.addLayout(header)
         collection_row=QHBoxLayout();collection_row.setSpacing(8)
         collection_row.addWidget(label(tr('Коллекции'),'muted'))
-        self.collection_scroll=QScrollArea();self.collection_scroll.setWidgetResizable(True);self.collection_scroll.setFrameShape(QFrame.NoFrame);self.collection_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.collection_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded);self.collection_scroll.setFixedHeight(52)
-        self.collection_widget=QWidget();self.collection_layout=QHBoxLayout(self.collection_widget);self.collection_layout.setContentsMargins(0,0,0,0);self.collection_layout.setSpacing(4);self.collection_scroll.setWidget(self.collection_widget)
-        collection_row.addWidget(self.collection_scroll,1)
+        self.collection_button=QPushButton();self.collection_button.setObjectName('collectionTab');self.collection_button.setCursor(Qt.PointingHandCursor);self.collection_button.setMinimumWidth(210);self.collection_button.setMaximumWidth(360);self.collection_button.clicked.connect(self.show_collection_menu);collection_row.addWidget(self.collection_button)
         self.collection_add=self.icon_button('plus',tr('Новая коллекция'),lambda:self.add_collection_dialog(),32);collection_row.addWidget(self.collection_add)
-        self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,32);collection_row.addWidget(self.collection_manage)
+        self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,32);collection_row.addWidget(self.collection_manage);collection_row.addStretch()
         v.addLayout(collection_row)
         bar=QHBoxLayout();bar.setSpacing(4)
         for key,title in [('inbox','Новые'),('queue','В очереди'),('archive','Архив'),('all','Все'),('favorites','Избранное'),('trash','Корзина')]:
@@ -1685,6 +1694,10 @@ class Window(QMainWindow):
     def take(self,mode='capture'):
         if mode=='clipboard':
             self.import_clipboard(); return
+        if mode=='region':
+            self.start_region_capture(); return
+        if getattr(self,'region_selector',None) is not None:
+            return
         if mode=='quick' and not (self.config.get('quick_enabled') and self.config.get('quick_channel') and self.config.token()):
             self.notify('Быстрая отправка выключена','Включи её в настройках.'); return
         # Never include FrameDock itself in a capture, even when it is visible
@@ -1693,6 +1706,45 @@ class Window(QMainWindow):
         if self.isVisible():
             self.hide(); QTimer.singleShot(80,lambda:self.capture.take(mode))
         else:self.capture.take(mode)
+    def start_region_capture(self):
+        if self.region_selector is not None:
+            self.region_selector.raise_();self.region_selector.activateWindow();return
+        screen=QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
+        if self.isVisible():
+            self.hide(); QTimer.singleShot(80,lambda:self._open_region_selector(screen))
+        else:self._open_region_selector(screen)
+    def _open_region_selector(self,screen):
+        try:
+            image=kwin_capture('screen')
+        except Exception:
+            image=None
+        if image is None or image.isNull():
+            self.capture.take('region'); return
+        selector=RegionSelector(screen,image,self.colors['accent'],tr('Выдели область · Esc — отмена'))
+        selector.selected.connect(self._region_selected)
+        selector.cancelled.connect(self._region_cancelled)
+        self.region_selector=selector
+        selector.showFullScreen()
+        selector.raise_();selector.activateWindow()
+    def _region_selected(self,image):
+        self.region_selector=None
+        folder=self.config.captures/QDateTime.currentDateTime().toString('yyyy-MM-dd')
+        folder.mkdir(parents=True,exist_ok=True)
+        target=folder/('Фрагмент_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
+        from PySide6.QtGui import QImageWriter
+        writer=QImageWriter(str(target),b'png');writer.setQuality(85)
+        if not writer.write(image):
+            self.notify('Не удалось сохранить фрагмент','Проверь папку для снимков.');self._capture_restore=False;return
+        item_id=self.library.add(target,'screenshot')
+        self.refresh(force=True)
+        if self.config.get('capture_notification'):self.notify('Фрагмент сохранён','Сохранено в неразобранных.')
+        if self._capture_restore:self.bring_forward()
+        self._capture_restore=False
+    def _region_cancelled(self):
+        self.region_selector=None
+        if self._capture_restore:self.bring_forward()
+        self._capture_restore=False
     def _clipboard_image(self):
         from PySide6.QtGui import QImage,QImageReader
         import base64,re,urllib.parse

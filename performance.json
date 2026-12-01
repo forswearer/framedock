@@ -1,5 +1,5 @@
 {
-  "version": "2.14.1",
+  "version": "2.15.0",
   "measured": "2026-12-01",
   "environment": {
     "os": "Fedora 44 KDE / Wayland",
@@ -163,8 +163,8 @@
     "repeat_seconds": 9.0
   },
   "full_snapshot_live": {
-    "files": 800,
-    "bytes": 1156477503,
+    "files": 801,
+    "bytes": 1156785446,
     "missing": 0,
     "restored_files": 800,
     "restored_collections": 20,
@@ -217,6 +217,8 @@
     "max_ms": 120.5,
     "spectacle_baseline_ms": 680,
     "png_quality": 85,
-    "hide_delay_ms": 80
+    "hide_delay_ms": 80,
+    "region_backend": "KWin ScreenShot2 + in-process RegionSelector",
+    "region_spectacle_fallback": true
   }
 }
