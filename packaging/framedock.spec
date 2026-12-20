@@ -2,7 +2,7 @@ Name:           framedock
 Version:        2.16.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with Discord delivery and OCR search
-License:        Proprietary
+License:        Apache-2.0
 BuildArch:      noarch
 Source0:        %{name}-%{version}.tar.gz
 Requires:       python3-pyside6

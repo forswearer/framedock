@@ -4,7 +4,7 @@
   <name>FrameDock</name>
   <summary>Local screenshot library with Discord delivery and text search</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>Apache-2.0</project_license>
   <description>
     <p>FrameDock keeps screenshots in a local SQLite library, sends selected images to Discord, and recognizes text on screenshots locally with Tesseract.</p>
     <p>It includes tags, storage cleanup, automatic database backups, a fullscreen viewer, a separate notes workspace with rich text and an infinite canvas, and optional Logitech G435 button controls.</p>

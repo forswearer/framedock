@@ -4,7 +4,7 @@ A local-first screenshot library and notes workspace for Fedora KDE, with option
 
 The interface is English by default. Russian is still available under **Settings → Advanced → Language**. Changing the language is saved immediately and applied after a restart.
 
-Source repository: <https://github.com/forswearer/framedock> (private).
+Source repository: <https://github.com/forswearer/framedock>.
 
 ## Controls
 
@@ -183,6 +183,10 @@ sudo dnf install dist/framedock-2.16.0-1.fc44.noarch.rpm
 The package installs `/usr/bin/framedock`, the application under `/usr/share/framedock`, a desktop entry, an icon and AppStream metadata. It requires `python3-pyside6`, `tesseract`, and the English and Russian Tesseract language packs; KDE, Spectacle, MPRIS and G435 support are recommended. The RPM and the per-user installation share the same `~/.local/share/framedock` data directory, so settings, the library and backups carry over. Build artifacts are written to `dist/`.
 
 Importing an old Discord folder copies files and keeps the originals. Re-importing does not create duplicates. The last import folder is remembered. The installer removes stale Python/assets from older versions while leaving unrelated user files alone.
+
+## License
+
+Apache License 2.0. Copyright 2026 Nikita Morozovskyi. See [LICENSE](LICENSE).
 
 ## Русский
 
