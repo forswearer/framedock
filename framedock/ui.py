@@ -6,7 +6,7 @@ import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from PySide6.QtCore import Qt, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray
+from PySide6.QtCore import Qt, QFileSystemWatcher, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray
 from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QFont, QImageReader, QDesktopServices, QPixmapCache, QImage, QPainterPath, QKeySequence, QShortcut, QAction, QCursor
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QLabel,QPushButton,QToolButton,QMenu,
     QLineEdit,QPlainTextEdit,QComboBox,QListWidget,QListWidgetItem,QAbstractItemView,QStackedWidget,QFrame,QFormLayout,
@@ -26,6 +26,16 @@ STATUS={'inbox':'Не разобрано','queued':'В очереди','sending'
         'failed':'Ошибка отправки','uncertain':'Проверка доставки','trash':'В корзине'}
 SOURCE_LABELS={'screenshot':'Снимок','clipboard':'Буфер обмена','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт'}
 HEADER_ROLE=Qt.UserRole+1
+# Thumbnails fill their card and are centre-cropped, unless that would cut off
+# more than this share of the image (tall phone shots, ultra-wide panoramas):
+# those are shown whole on the card background instead.
+COVER_MAX_CROP=.25
+def cover_size(source,box):
+    """Scaled size of *source* that fills *box*, or fits inside it if filling would crop too much."""
+    if source.isEmpty() or box.isEmpty():return QSize(source)
+    filled=source.scaled(box,Qt.KeepAspectRatioByExpanding)
+    crop=max(1-box.width()/filled.width(),1-box.height()/filled.height())
+    return filled if crop<=COVER_MAX_CROP else source.scaled(box,Qt.KeepAspectRatio)
 def icon(size=64):
     from PySide6.QtSvg import QSvgRenderer
     path=Path(__file__).parent.parent/'assets/framedock.svg'
@@ -359,6 +369,20 @@ class FullscreenImage(QDialog):
         elif key==Qt.Key_Space:self.canvas.toggle_zoom()
         else:super().keyPressEvent(event)
 
+class NavItem(QPushButton):
+    """Sidebar entry whose counter is right-aligned instead of glued to the label."""
+    def __init__(self,window):super().__init__();self.owner=window;self.count=0
+    def set_entry(self,text,count=0):
+        self.count=int(count or 0);self.setText(text)
+        self.setAccessibleName(f'{text} {self.count}' if self.count else text);self.update()
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        if not self.count:return
+        c=self.owner.colors;p=QPainter(self)
+        font=QFont(self.font());font.setPixelSize(12);font.setWeight(QFont.DemiBold if self.isChecked() else QFont.Normal);p.setFont(font)
+        p.setPen(QColor(c['accent'] if self.isChecked() else c['muted']))
+        p.drawText(self.rect().adjusted(0,0,-11,0),Qt.AlignRight|Qt.AlignVCenter,str(self.count))
+
 class Cards(QStyledItemDelegate):
     def __init__(self,window):super().__init__(window);self.window=window
     def sizeHint(self,option,index):
@@ -401,10 +425,24 @@ class Cards(QStyledItemDelegate):
             p.drawPixmap(QPointF(ir.center().x()-scaled.width()/dpr/2,ir.center().y()-scaled.height()/dpr/2),scaled)
         else:
             p.setPen(c['line_150']);p.drawRoundedRect(ir.adjusted(18,18,-18,-18),6,6)
-        p.setFont(self.window.card_font);p.setPen(c['text_brush'])
-        text=row['title'] or time.strftime('%d.%m · %H:%M',time.localtime(row['created']))
-        label_rect=QRectF(r.x()+13,r.bottom()-32,r.width()-42,20)
-        p.drawText(label_rect,Qt.AlignVCenter,p.fontMetrics().elidedText(text,Qt.ElideRight,int(label_rect.width())))
+        # Footer: title (or time) first, then muted details: time if titled, first tag.
+        stamp=time.strftime('%d.%m · %H:%M',time.localtime(row['created']))
+        title=row['title'] or stamp
+        extra=[stamp] if row['title'] else []
+        tags=row.get('tags') or []
+        if tags:extra.append('#'+tags[0]+(f' +{len(tags)-1}' if len(tags)>1 else ''))
+        label_rect=QRectF(r.x()+13,r.bottom()-32,r.width()-(62 if row.get('favorite') else 42),20)
+        p.setFont(self.window.card_font);metrics=p.fontMetrics()
+        title_text=metrics.elidedText(title,Qt.ElideRight,int(label_rect.width()))
+        p.setPen(c['text_brush']);p.drawText(label_rect,Qt.AlignVCenter,title_text)
+        rest=label_rect.width()-metrics.horizontalAdvance(title_text)-10
+        if extra and rest>30:
+            p.setFont(self.window.card_meta_font);p.setPen(c['muted_brush'])
+            meta=p.fontMetrics().elidedText(' · '.join(extra),Qt.ElideRight,int(rest))
+            p.drawText(QRectF(label_rect.right()-rest,label_rect.y(),rest,label_rect.height()),Qt.AlignVCenter,meta)
+        if row.get('favorite'):
+            star=self.window.card_star
+            p.drawPixmap(QPointF(r.right()-(56 if row['status'] in ('failed','uncertain','queued','sending') else 31),r.bottom()-31),star)
         status=row['status']
         if status in ('failed','uncertain'):
             badge=QRectF(r.right()-31,r.bottom()-33,20,20)
@@ -444,9 +482,10 @@ class Window(QMainWindow):
         physical_width=round(width*self.device_pixel_ratio)
         physical_height=round(width*.625*self.device_pixel_ratio)
         self.thumbnail_size=QSize(physical_width,physical_height)
-        self.thumbnail_version=f'{physical_width}x{physical_height}-2'
+        self.thumbnail_version=f'{physical_width}x{physical_height}-3'
         self.scaled_thumbnails=OrderedDict()
         self.card_font=QFont(self.font());self.card_font.setPixelSize(12);self.card_font.setWeight(QFont.Medium)
+        self.card_meta_font=QFont(self.font());self.card_meta_font.setPixelSize(11)
         self.card_badge_font=QFont(self.font());self.card_badge_font.setPixelSize(12);self.card_badge_font.setBold(True)
         self.header_font=QFont(self.font());self.header_font.setPixelSize(14);self.header_font.setWeight(QFont.DemiBold)
         self.card_cell=0
@@ -479,6 +518,10 @@ class Window(QMainWindow):
         self.timer=QTimer(self);self.timer.timeout.connect(self.refresh);self.timer.start(5000)
         if services:
             self.scan_active=False;self.scan_timer=QTimer(self);self.scan_timer.timeout.connect(self.scan_folder);self.scan_timer.start(30000)
+            # Files dropped into the capture folder by other tools show up right
+            # away; the timer above stays as a fallback for missed events.
+            self.folder_watcher=QFileSystemWatcher(self);self.watch_debounce=QTimer(self);self.watch_debounce.setSingleShot(True);self.watch_debounce.setInterval(700)
+            self.folder_watcher.directoryChanged.connect(lambda _:self.watch_debounce.start());self.watch_debounce.timeout.connect(self.scan_folder);self.watch_captures()
             QTimer.singleShot(1500,self.scan_folder);self.make_tray()
             QTimer.singleShot(2800,self.start_ocr_index)
             self.network=NetworkWorker(config,library);self.network.changed.connect(self.refresh);self.network.status.connect(self.network_status)
@@ -505,7 +548,7 @@ class Window(QMainWindow):
         c['accent_wash']=tint(c['accent'],24);c['accent_170']=tint(c['accent'],170);c['accent_90']=tint('#000000',90)
         c['line_95']=tint(c['line'],95);c['line_150']=tint(c['line'],150)
         c['card_brush']=QColor(c['card']);c['card_hover']=QColor(c['card']).lighter(107);c['thumb_bg']=QColor(c['bg'])
-        c['text_brush']=QColor(c['text']);c['badge_warn']=QColor('#edae7e');c['badge_ink']=QColor('#20160e')
+        c['text_brush']=QColor(c['text']);c['muted_brush']=QColor(c['muted']);c['badge_warn']=QColor('#edae7e');c['badge_ink']=QColor('#20160e')
         c['pen_ink']=QPen(QColor(c['ink']),1.8);c['pen_selected']=QPen(QColor(c['accent']),1.5)
         c['pen_hover']=QPen(c['line_150'],1);c['pen_normal']=QPen(c['line_95'],1);c['pen_ring']=QPen(c['accent_170'],1.5)
         down=self.chevron_asset(c['muted'],'down');up=self.chevron_asset(c['muted'],'up')
@@ -518,12 +561,13 @@ class Window(QMainWindow):
         QMainWindow,QDialog {{ background:{c['bg']}; }}
         QFrame#rail {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:23px; }}
         QFrame#galleryNav {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:16px; }}
-        QPushButton#navItem {{ background:transparent; color:{c['muted']}; border:1px solid transparent; border-radius:8px; padding:7px 10px; text-align:left; font-weight:500; }}
+        QPushButton#navItem {{ background:transparent; color:{c['muted']}; border:1px solid transparent; border-radius:8px; padding:7px 40px 7px 10px; text-align:left; font-weight:500; }}
         QPushButton#navItem:hover {{ color:{c['text']}; background:{c['input']}; }}
         QPushButton#navItem:checked {{ color:{c['accent']}; background:{c['soft']}; border-color:transparent; font-weight:600; }}
         QLabel#navSection {{ color:{c['muted']}; font-size:11px; font-weight:600; padding:13px 8px 4px 8px; }}
-        QComboBox#recentRange {{ background:{c['input']}; border:1px solid {c['line_soft']}; border-radius:8px; padding:5px 8px; margin-left:24px; font-size:12px; }}
-        QFrame#inspector,QFrame#section {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:19px; }}
+        QComboBox#recentRange {{ background:{c['input']}; border:1px solid {c['line_soft']}; border-radius:8px; padding:5px 8px; margin:2px 8px 4px 30px; font-size:12px; }}
+        QScrollArea#inspector {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:19px; }}
+        QFrame#section {{ background:{c['panel']}; border:1px solid {c['line']}; border-radius:19px; }}
         QFrame#emptyIcon {{ background:{c['soft']}; border:0; border-radius:36px; }}
         QFrame#divider {{ background:{c['line']}; border:0; }}
         QLabel#title {{ font-size:30px; font-weight:600; }}
@@ -558,7 +602,7 @@ class Window(QMainWindow):
         QToolButton#hero {{ padding:0; border-radius:16px; }}
         QPushButton#collectionTab {{ background:{c['input']}; color:{c['text']}; border:1px solid {c['line']}; border-radius:10px; padding:8px 14px; text-align:left; font-weight:600; }}
         QPushButton#collectionTab:hover {{ background:{c['card']}; border-color:{c['accent']}; }}
-        QToolButton#shotButton {{ background:{c['accent']}; color:{c['ink']}; border:1px solid {c['accent']}; border-radius:11px; padding:9px 18px; font-weight:600; }}
+        QToolButton#shotButton {{ background:{c['accent']}; color:{c['ink']}; border:1px solid {c['accent']}; border-radius:11px; padding:9px 34px 9px 14px; font-weight:600; }}
         QToolButton#shotButton:hover {{ background:{c['accent_hover']}; border-color:{c['accent_hover']}; }}
         QToolButton#shotButton::menu-button {{ border-left:1px solid rgba(0,0,0,70); width:26px; }}
         QPushButton#filter {{ background:transparent; color:{c['muted']}; border:1px solid transparent; padding:9px 14px; border-radius:10px; }}
@@ -621,6 +665,8 @@ class Window(QMainWindow):
         QSlider::groove:horizontal {{ height:3px; background:{c['line']}; border-radius:1px; }} QSlider::handle:horizontal {{ width:12px; margin:-5px 0; border-radius:6px; background:{c['accent']}; }}
         QDialogButtonBox QPushButton {{ min-width:94px; }}
         ''')
+        self.card_star=glyph('star',c['accent'],16).pixmap(QSize(16,16))
+        if getattr(self,'capture_button',None):self.capture_button.setIcon(glyph('camera',c['ink'],18))
         for b,name in self.icon_buttons:
             b.setIcon(glyph(name,c['ink'] if b.objectName()=='hero' else c['accent'] if b.isChecked() else c['muted']))
         if getattr(self,'search_clear',None):self.search_clear.setIcon(glyph('close',c['muted']))
@@ -707,8 +753,8 @@ class Window(QMainWindow):
         if key==self.active_tag and name==self.active_tag_name:return
         self.active_tag=key;self.active_tag_name=name;self.update_tag_button();self.last_rendered_filter=None;self.refresh(force=True)
     def _nav_button(self,key,label,icon=None,count=0,color=None):
-        b=QPushButton();b.setObjectName('navItem');b.setCheckable(True);b.setCursor(Qt.PointingHandCursor)
-        b.setText(f'{label}  {count}' if count else label)
+        b=NavItem(self);b.setObjectName('navItem');b.setCheckable(True);b.setCursor(Qt.PointingHandCursor)
+        b.set_entry(label,count)
         if color:
             b.setIcon(dot_icon(color,9));b.setIconSize(QSize(11,11))
         elif icon:
@@ -720,7 +766,7 @@ class Window(QMainWindow):
         frame=QFrame();frame.setObjectName('galleryNav');frame.setFixedWidth(214)
         outer=QVBoxLayout(frame);outer.setContentsMargins(10,12,10,12);outer.setSpacing(0)
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QFrame.NoFrame);scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(0,0,0,0);layout.setSpacing(2)
+        inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(0,0,8,0);layout.setSpacing(2)
         layout.addWidget(label(tr('Библиотека'),'navSection'))
         layout.addWidget(self._nav_button('recent',tr('Недавние'),'clock'))
         self.recent_range=QComboBox();self.recent_range.setObjectName('recentRange')
@@ -730,16 +776,16 @@ class Window(QMainWindow):
         layout.addWidget(self.recent_range)
         for key,title,icon in [('all','Все фото','grid'),('unsorted','Несортированные','folder'),('favorites','Избранное','star'),('trash','Корзина','trash')]:
             layout.addWidget(self._nav_button(key,tr(title),icon))
-        head=QHBoxLayout();head.setSpacing(4);head.addWidget(label(tr('Коллекции'),'navSection'),1)
+        layout.addWidget(label('Discord','navSection'))
+        for key,title,icon in [('inbox','Новые','inbox'),('queue','В очереди','refresh'),('archive','Архив','storage')]:
+            layout.addWidget(self._nav_button(key,tr(title),icon))
+        head=QHBoxLayout();head.setContentsMargins(0,0,4,0);head.setSpacing(4);head.addWidget(label(tr('Коллекции'),'navSection'),1,Qt.AlignBottom)
         self.collection_add=self.icon_button('plus',tr('Новая коллекция'),lambda:self.add_collection_dialog(),26);head.addWidget(self.collection_add)
         self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,26);head.addWidget(self.collection_manage)
         layout.addLayout(head)
         self.collection_list_layout=QVBoxLayout();self.collection_list_layout.setContentsMargins(0,0,0,0);self.collection_list_layout.setSpacing(2);layout.addLayout(self.collection_list_layout)
-        layout.addWidget(label('Discord','navSection'))
-        for key,title,icon in [('inbox','Новые','inbox'),('queue','В очереди','refresh'),('archive','Архив','storage')]:
-            layout.addWidget(self._nav_button(key,tr(title),icon))
         layout.addStretch()
-        scroll.setWidget(inner);outer.addWidget(scroll)
+        self.nav_scroll=scroll;scroll.setWidget(inner);outer.addWidget(scroll)
         return frame
     def recent_range_changed(self,*args):
         days=int(self.recent_range.currentData() or 30)
@@ -772,7 +818,7 @@ class Window(QMainWindow):
         self.collection_names={collection['id']:collection['name'] for collection in collections}
         for collection in collections:
             b=self.collection_buttons.get('collection:'+collection['id'])
-            if b:b.setText(f"{collection['name']}  {collection['count']}" if collection['count'] else collection['name'])
+            if b:b.set_entry(collection['name'],collection['count'])
         self.update_view_buttons()
     def update_view_buttons(self):
         counts=self.library.counts();total=sum(value for key,value in counts.items() if key!='trash')
@@ -786,8 +832,9 @@ class Window(QMainWindow):
         for key,title in labels.items():
             b=self.view_buttons.get(key)
             if b:
-                value=values.get(key,0);b.setText(f'{tr(title)}  {value}' if value else tr(title))
+                b.set_entry(tr(title),values.get(key,0))
         for key,b in self.view_buttons.items():b.setChecked(key==self.active_view)
+        if getattr(self,'nav_scroll',None):QTimer.singleShot(0,self.reveal_active_view)
         if hasattr(self,'view_heading'):
             if self.active_view=='recent':title=f"{tr('Недавние')} · {self.recent_range.currentText()}"
             elif self.active_view=='unsorted':title=tr('Несортированные')
@@ -795,6 +842,12 @@ class Window(QMainWindow):
                 title=self.collection_names.get(self.active_view.split(':',1)[1],tr('Все фото'))
             else:title=tr(labels.get(self.active_view,self.active_view))
             self.view_heading.setText(title)
+    def reveal_active_view(self):
+        """Scroll the sidebar so the highlighted view is never hidden below the fold."""
+        b=self.view_buttons.get(self.active_view)
+        try:
+            if b is not None and b.isVisible():self.nav_scroll.ensureWidgetVisible(b,0,24)
+        except RuntimeError:pass
     def update_collection_button_states(self):
         self.update_view_buttons()
     def active_collection_name(self):
@@ -1054,6 +1107,8 @@ class Window(QMainWindow):
         cell=self.card_size().width()
         if cell!=self.card_cell:
             self.card_cell=cell;self.grid.doItemsLayout()
+            selected=self.grid.selectedItems()
+            if selected:self.grid.scrollToItem(selected[-1],QAbstractItemView.EnsureVisible)
     def card_pixmap(self,pix,size):
         dpr=pix.devicePixelRatio() or 1
         physical=QSize(round(size.width()*dpr),round(size.height()*dpr))
@@ -1061,11 +1116,13 @@ class Window(QMainWindow):
         cached=self.scaled_thumbnails.get(key)
         if cached is not None:
             self.scaled_thumbnails.move_to_end(key);return cached
-        scaled=pix.scaled(physical,Qt.KeepAspectRatio,Qt.SmoothTransformation)
-        rounded=QPixmap(scaled.size());rounded.setDevicePixelRatio(dpr);rounded.fill(Qt.transparent)
+        scaled=pix.scaled(cover_size(pix.size(),physical),Qt.IgnoreAspectRatio,Qt.SmoothTransformation)
+        visible=scaled.size().boundedTo(physical)
+        rounded=QPixmap(visible);rounded.setDevicePixelRatio(dpr);rounded.fill(Qt.transparent)
         painter=QPainter(rounded);painter.setRenderHint(QPainter.Antialiasing)
-        path=QPainterPath();path.addRoundedRect(QRectF(0,0,rounded.width()/dpr,rounded.height()/dpr),10,10)
-        painter.setClipPath(path);painter.drawPixmap(QPointF(0,0),scaled);painter.end()
+        path=QPainterPath();path.addRoundedRect(QRectF(0,0,visible.width()/dpr,visible.height()/dpr),10,10)
+        offset=QPoint((scaled.width()-visible.width())//2,(scaled.height()-visible.height())//2)
+        painter.setClipPath(path);painter.drawPixmap(QPoint(0,0),scaled,QRect(offset,visible));painter.end()
         scaled=rounded
         self.scaled_thumbnails[key]=scaled
         while len(self.scaled_thumbnails)>48:self.scaled_thumbnails.popitem(last=False)
@@ -1106,7 +1163,7 @@ class Window(QMainWindow):
         self.thumbnail_pending.add(key)
         def load():
             reader=QImageReader(path);reader.setAutoTransform(True);size=reader.size()
-            if size.isValid():reader.setScaledSize(size.scaled(self.thumbnail_size,Qt.KeepAspectRatio))
+            if size.isValid():reader.setScaledSize(cover_size(size,self.thumbnail_size))
             image=reader.read()
             if not image.isNull():
                 try:
@@ -1145,7 +1202,7 @@ class Window(QMainWindow):
         self.capture_menu.addAction(tr('Из буфера (Meta+Shift+V)'),lambda:self.take('clipboard'))
         self.capture_menu.addSeparator()
         self.capture_menu.addAction(tr('Настройки снимков…'),lambda:self.show_page('settings'))
-        capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(150);capture_button.clicked.connect(lambda checked=False:self.take('capture'));header.addWidget(capture_button);v.addLayout(header)
+        capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(164);capture_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon);capture_button.setIconSize(QSize(18,18));self.capture_button=capture_button;capture_button.clicked.connect(lambda checked=False:self.take('capture'));header.addWidget(capture_button);v.addLayout(header)
         bar=QHBoxLayout();bar.setSpacing(4)
         self.view_heading=label('','cardtitle');bar.addWidget(self.view_heading);bar.addSpacing(10);bar.addStretch();self.sort_button=button(tr('Сначала новые'),self.toggle_sort);self.sort_button.setObjectName('link');bar.addWidget(self.sort_button)
         self.group_button=button(tr('По датам'),self.toggle_group);self.group_button.setObjectName('link');self.group_button.setCheckable(True);bar.addWidget(self.group_button)
@@ -1164,7 +1221,6 @@ class Window(QMainWindow):
         self.grid.viewport().setCursor(Qt.PointingHandCursor)
         self.grid.itemSelectionChanged.connect(self.selection_changed);self.grid.itemDoubleClicked.connect(self.open_image);body.addWidget(self.grid,1)
         self.empty=EmptyState(self);body.addWidget(self.empty,1)
-        inspector=QFrame();inspector.setObjectName('inspector');inspector.setMinimumWidth(310)
         self.inspector_stack=QStackedWidget()
         empty=QWidget();empty_layout=QVBoxLayout(empty);empty_layout.setContentsMargins(18,24,18,24);empty_layout.setSpacing(12);empty_layout.setAlignment(Qt.AlignCenter)
         empty_icon=QLabel();empty_icon.setAlignment(Qt.AlignCenter);empty_icon.setPixmap(glyph('grid',self.colors['accent'],42).pixmap(42,42));empty_layout.addWidget(empty_icon,0,Qt.AlignHCenter)
@@ -1215,7 +1271,7 @@ class Window(QMainWindow):
         multi_layout.addStretch();self.inspector_stack.addWidget(multi)
         self.inspector_stack.setCurrentIndex(0)
         wrapper=QWidget();wrapper_layout=QVBoxLayout(wrapper);wrapper_layout.setContentsMargins(0,0,0,0);wrapper_layout.addWidget(self.inspector_stack);wrapper_layout.addStretch()
-        self.inspector=QScrollArea();self.inspector.setWidgetResizable(True);self.inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.inspector.setFixedWidth(320);self.inspector.setWidget(wrapper);body.addWidget(self.inspector)
+        self.inspector=QScrollArea();self.inspector.setObjectName('inspector');self.inspector.setWidgetResizable(True);self.inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.inspector.setFixedWidth(320);self.inspector.setWidget(wrapper);self.inspector.hide();body.addWidget(self.inspector)
         right_layout.addWidget(self.gallery_body,1);content.addWidget(right,1);v.addLayout(content,1);self.add_page('gallery',page)
     def make_notes(self):
         self.notes_page=NotesPage(self.config,self)
@@ -1370,8 +1426,19 @@ class Window(QMainWindow):
         self.headset_status.setToolTip(tr(text));self.headset_status.setText(tr('Подключена') if text.startswith('G435 подключена') else tr('Выключено') if 'выключено' in text else tr('Недоступна'))
     def shortcut_state(self,text):
         if not text.startswith('Горячие клавиши подключены'):self.notice(text)
+    def watch_captures(self):
+        watcher=getattr(self,'folder_watcher',None)
+        if watcher is None:return
+        folder=str(self.config.captures)
+        if watcher.directories()==[folder]:return
+        if watcher.directories():watcher.removePaths(watcher.directories())
+        if os.path.isdir(folder):watcher.addPath(folder)
     def scan_folder(self):
-        if self.scan_active:return
+        self.watch_captures()
+        if self.scan_active:
+            # A scan is already running; look again once it is done.
+            if getattr(self,'watch_debounce',None):self.watch_debounce.start()
+            return
         self.scan_active=True;task=Task(lambda:self.library.scan_folder(self.config.captures));self.tasks.add(task)
         def finish(*args):self.scan_active=False;self.tasks.discard(task);self.refresh();self.start_ocr_index()
         task.signals.result.connect(finish);task.signals.error.connect(finish);QThreadPool.globalInstance().start(task)
@@ -1726,6 +1793,9 @@ class Window(QMainWindow):
             self.inspector_stack.setCurrentIndex(2);self.multi_title.setText(trf('Выбрано: {count}',count=len(rows)))
             favorite=all(bool(row.get('favorite')) for row in rows);self.multi_favorite.setText(tr('Убрать из избранного') if favorite else tr('В избранное'));self.multi_trash.setText(tr('Восстановить') if self.active_view=='trash' else tr('В корзину'))
         self._updating_selection=False
+        # The details panel only takes space while there is something to show,
+        # so the grid gets the full width when nothing is selected.
+        self.inspector.setVisible(bool(rows) or self.select_mode)
         self.inspector.verticalScrollBar().setValue(0)
         QTimer.singleShot(0,self.layout_cards)
     def metadata_edited(self):

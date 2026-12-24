@@ -394,6 +394,33 @@ class ChannelRefreshTests(unittest.TestCase):
         self.assertIs(first,second)
         self.assertLessEqual(first.width(),229)
         self.assertLessEqual(first.height(),143)
+    def test_cover_size_fills_card_unless_crop_is_too_large(self):
+        from framedock.ui import cover_size
+        box=QSize(320,200)
+        self.assertEqual(cover_size(QSize(1920,1080),box),QSize(355,200))
+        self.assertEqual(cover_size(QSize(1080,2400),box),QSize(90,200))
+        self.assertEqual(cover_size(QSize(0,0),box),QSize(0,0))
+    def test_card_pixmap_is_cropped_to_the_card(self):
+        from PySide6.QtGui import QPixmap
+        image=QImage(1920,1080,QImage.Format_RGB32);image.fill(QColor('#446688'))
+        pix=QPixmap.fromImage(image);card=self.window.card_pixmap(pix,QSize(229,143))
+        self.assertEqual((card.width(),card.height()),(229,143))
+    def test_inspector_only_takes_space_with_a_selection(self):
+        path=Path(self.temp.name)/'lonely.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.window.show_gallery('all');self.app.processEvents()
+        self.assertTrue(self.window.inspector.isHidden())
+        self.window.select_id(item_id);self.app.processEvents()
+        self.assertFalse(self.window.inspector.isHidden())
+        self.window.grid.clearSelection();self.app.processEvents()
+        self.assertTrue(self.window.inspector.isHidden())
+        self.window.toggle_select_mode(True);self.app.processEvents()
+        self.assertFalse(self.window.inspector.isHidden())
+    def test_sidebar_counts_are_kept_out_of_the_label(self):
+        path=Path(self.temp.name)/'counted.png';path.write_bytes(b'image');self.lib.add(path)
+        self.window.show_gallery('all');self.app.processEvents()
+        button=self.window.view_buttons['all']
+        self.assertEqual(button.text(),tr('Все фото'))
+        self.assertEqual(button.count,1)
     def test_thumbnail_cache_version_clears_stale_files(self):
         directory=self.config.root/'cache'/'thumbnails';directory.mkdir(parents=True,exist_ok=True)
         stale=directory/'stale.png';stale.write_bytes(b'old')

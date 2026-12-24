@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.16.0
+Version:        2.16.1
 Release:        1%{?dist}
 Summary:        Local screenshot library with Discord delivery and OCR search
 License:        Apache-2.0
@@ -56,6 +56,13 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Thu Dec 24 2026 FrameDock <framedock@localhost> - 2.16.1-1
+- Show the details panel only while something is selected.
+- Fill cards with centre-cropped thumbnails; keep extreme aspect ratios whole.
+- Show title, time, first tag and favorite star on each card.
+- Move Discord views above collections, right-align counters, keep the active view visible.
+- Watch the capture folder so new files appear immediately.
+
 * Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.16.0-1
 - Replace the combined collection/status filters with one exclusive sidebar view.
 - Add Recent week/month/6 months/year, All, Unsorted, Favorites, Trash.
