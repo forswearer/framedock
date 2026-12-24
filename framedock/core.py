@@ -17,17 +17,19 @@ IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.webp'}
 TAG_MAX_LENGTH = 32
 TAG_MAX_COUNT = 50
 COLLECTION_MAX_LENGTH = 48
+SNAPSHOT_KEEP = 2
 COLLECTION_COLORS = ['#e8b06a', '#5fd0c0', '#8ab4f8', '#f08a8a', '#c49af0', '#a8d08d', '#f2c94c', '#9aa3ad']
 CAPTURE_SCOPES = {'fullscreen', 'current', 'activewindow'}
 SORT_ORDERS = {'newest', 'oldest'}
 MEDIA_ACTIONS = {'Next', 'Previous', 'PlayPause', 'Volume', 'None'}
 IMPORT_DIRS = {'Импорт', 'Import', 'Hub'}
+# Settings left over from the removed Discord integration; dropped on load.
+REMOVED_SETTINGS = ('category_id', 'hub_id', 'hub_enabled', 'quick_channel',
+                    'quick_enabled', 'channels', 'legacy_import_dir')
 DEFAULTS = {
     'capture_dir': str(Path.home() / 'Pictures' / 'FrameDock'),
     'theme': 'studio', 'tile_size':255, 'sort_order':'newest', 'group_by_day': True, 'accent_override':'', 'sound': True, 'capture_notification': False,
-    'capture_scope': 'fullscreen', 'category_id': '',
-    'hub_id': '', 'hub_enabled': False,
-    'quick_channel': '', 'quick_enabled': False, 'channels': [], 'headset_enabled': True,
+    'capture_scope': 'fullscreen', 'headset_enabled': True,
     'double_interval': 350, 'volume_step': 5, 'player': 'auto',
     'up_action': 'Next', 'down_action': 'Previous',
     'shortcuts': {
@@ -35,9 +37,9 @@ DEFAULTS = {
         'capture_ctrl_shift': 'Ctrl+Shift+F10', 'capture_alt': 'Alt+F10',
         'capture_shift_alt': 'Shift+Alt+F10',
         'capture_meta': 'Meta+F10', 'region': 'F9', 'review': 'F8',
-        'quick': 'F7', 'clipboard': 'Meta+Shift+V',
+        'clipboard': 'Meta+Shift+V',
     },
-    'recent_days': 30, 'language': 'en', 'legacy_import_dir': '', 'window_geometry': '',
+    'recent_days': 30, 'language': 'en', 'window_geometry': '',
     'ocr_enabled': True, 'ocr_languages': '',
 }
 
@@ -260,7 +262,12 @@ def restore_snapshot(archive, destination, progress=None):
             if progress: progress(index + 1, len(files), 'Проверка снимка')
         temporary = Path(tempfile.mkdtemp(prefix='framedock-restore-', dir=str(destination.parent)))
         try:
-            bundle.extractall(temporary)
+            # Only the small metadata files go through the temporary folder;
+            # photos stream straight to their destination so a restore needs
+            # roughly one copy of free space, not two.
+            for name in ('library.sqlite3', 'settings.json', 'notes.json'):
+                if name in bundle.namelist():
+                    bundle.extract(name, temporary)
             destination.mkdir(parents=True, exist_ok=True, mode=0o700)
             photos = destination / 'photos'
             photos.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -279,12 +286,13 @@ def restore_snapshot(archive, destination, progress=None):
                 shutil.copy2(temporary / 'notes.json', destination / 'notes.json')
                 os.chmod(destination / 'notes.json', 0o600)
             restored = 0
-            for entry in files:
-                source = temporary / entry['snapshot']
+            for index, entry in enumerate(files):
                 target = photos / Path(entry['snapshot']).name
-                shutil.copy2(source, target)
+                with bundle.open(entry['snapshot']) as source, open(target, 'wb') as handle:
+                    shutil.copyfileobj(source, handle, 1024 * 1024)
                 os.chmod(target, 0o600)
                 restored += 1
+                if progress: progress(index + 1, len(files), 'Восстановление')
             connection = sqlite3.connect(db_path)
             try:
                 for entry in files:
@@ -312,7 +320,6 @@ class Config:
                 try: os.chmod(folder, 0o700)
                 except OSError: pass
         self.path = self.root / 'settings.json'
-        self._token = None
         self.recovered = False
         self.corrupt_backup = None
         self.data = json.loads(json.dumps(DEFAULTS))
@@ -343,12 +350,11 @@ class Config:
         data['sort_order'] = _as_choice(data.get('sort_order'), SORT_ORDERS, DEFAULTS['sort_order'])
         accent = _as_text(data.get('accent_override'))
         data['accent_override'] = accent if re.fullmatch(r'#[0-9a-fA-F]{6}', accent) else ''
-        for key in ('sound', 'capture_notification', 'hub_enabled', 'quick_enabled', 'headset_enabled', 'group_by_day', 'ocr_enabled'):
+        for key in REMOVED_SETTINGS:
+            data.pop(key, None)
+        for key in ('sound', 'capture_notification', 'headset_enabled', 'group_by_day', 'ocr_enabled'):
             data[key] = _as_bool(data.get(key), DEFAULTS[key])
         data['capture_scope'] = _as_choice(data.get('capture_scope'), CAPTURE_SCOPES, DEFAULTS['capture_scope'])
-        data['category_id'] = _as_id(data.get('category_id'))
-        data['hub_id'] = _as_id(data.get('hub_id'))
-        data['quick_channel'] = _as_id(data.get('quick_channel'))
         data['double_interval'] = _as_int(data.get('double_interval'), DEFAULTS['double_interval'], 150, 600)
         data['volume_step'] = _as_int(data.get('volume_step'), DEFAULTS['volume_step'], 1, 15)
         data['player'] = _as_text(data.get('player')) or DEFAULTS['player']
@@ -360,7 +366,6 @@ class Config:
         data['language'] = 'ru' if str(data.get('language', '')).strip().lower() == 'ru' else 'en'
         languages = _as_text(data.get('ocr_languages')).replace(',', '+').replace(' ', '')
         data['ocr_languages'] = languages if re.fullmatch(r'[a-z0-9_+]{0,64}', languages) else ''
-        data['legacy_import_dir'] = _as_text(data.get('legacy_import_dir'))
         data['window_geometry'] = _as_text(data.get('window_geometry'))
         shortcuts = data.get('shortcuts') if isinstance(data.get('shortcuts'), dict) else {}
         legacy = {'capture': 'F10', 'region': 'Shift+F10', 'review': 'Ctrl+F10', 'quick': 'Ctrl+Shift+F10'}
@@ -376,16 +381,6 @@ class Config:
             key: (_as_text(shortcuts.get(key)) or default)
             for key, default in DEFAULTS['shortcuts'].items()
         }
-        channels = []
-        seen = set()
-        for item in data.get('channels', []) if isinstance(data.get('channels'), list) else []:
-            if not isinstance(item, dict): continue
-            channel_id = _as_id(item.get('id'))
-            name = _as_text(item.get('name'))
-            if not channel_id or not name or channel_id in seen: continue
-            seen.add(channel_id)
-            channels.append({'id': channel_id, 'name': name})
-        data['channels'] = channels
         return data
     def get(self, key, default=None):
         return self.data.get(key, default)
@@ -398,34 +393,6 @@ class Config:
         p = Path(self.get('capture_dir')).expanduser()
         p.mkdir(parents=True, exist_ok=True)
         return p
-    def token(self):
-        path = self.root / 'discord-token'
-        if self._token is None:
-            try:
-                self._token = path.read_text(encoding='utf-8').strip() if path.exists() else ''
-            except (OSError, UnicodeError):
-                self._token = ''
-        return self._token
-    def save_token(self, token):
-        self._token = (token or '').strip()
-        path = self.root / 'discord-token'
-        fd, temp = tempfile.mkstemp(prefix='.discord-token-', dir=self.root)
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                fd = None
-                f.write(self._token)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp, path)
-            path.chmod(0o600)
-        except BaseException:
-            if fd is not None:
-                try: os.close(fd)
-                except OSError: pass
-            try: os.unlink(temp)
-            except OSError: pass
-            raise
 
 class Library:
     def __init__(self, root):
@@ -502,6 +469,10 @@ class Library:
                 except sqlite3.OperationalError: pass
             db.execute('CREATE INDEX IF NOT EXISTS collection_created ON images(collection_id, created)')
             db.execute('CREATE INDEX IF NOT EXISTS favorite_created ON images(favorite, created)')
+            # Discord delivery was removed: nothing may stay stuck in a send state.
+            pending = "('queued','sending','failed','uncertain')"
+            db.execute(f"UPDATE images SET status='inbox', error='' WHERE status IN {pending}")
+            db.execute(f"UPDATE images SET previous_status='inbox' WHERE previous_status IN {pending}")
         # Keep one pager open: otherwise every short read tears down and rebuilds
         # WAL shared-memory files, causing needless disk writes while idle.
         try: self.path.chmod(0o600)
@@ -601,8 +572,15 @@ class Library:
                 try: temporary_zip.unlink()
                 except OSError: pass
                 raise
+            pruned = []
+            try:
+                inside_backups = destination.resolve().parent == (self.path.parent / 'backups').resolve()
+            except OSError:
+                inside_backups = False
+            if inside_backups and destination.name.startswith('full-'):
+                pruned = self.prune_snapshots()
             return {'path': str(destination), 'images': len(rows), 'present': len(entries),
-                    'missing': missing, 'bytes': size, 'manifest': manifest}
+                    'missing': missing, 'bytes': size, 'manifest': manifest, 'pruned': pruned}
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
     def backup_if_due(self, keep=7):
@@ -650,15 +628,37 @@ class Library:
             return db.execute('PRAGMA quick_check').fetchone()[0]
     def backup_stats(self):
         folder = self.path.parent / 'backups'
-        total = 0
-        count = 0
-        for path in folder.glob('library-*.sqlite3'):
+        def measure(pattern):
+            total = count = 0
+            for path in folder.glob(pattern):
+                try:
+                    total += path.stat().st_size
+                    count += 1
+                except OSError:
+                    continue
+            return total, count
+        total, count = measure('library-*.sqlite3')
+        snapshot_bytes, snapshot_files = measure('full-*.zip')
+        return {'backup_bytes': total, 'backup_files': count,
+                'snapshot_bytes': snapshot_bytes, 'snapshot_files': snapshot_files}
+    def prune_snapshots(self, keep=SNAPSHOT_KEEP):
+        """Keep only the newest full snapshots in the app's own backups folder.
+
+        Archives saved anywhere else are the user's business and never touched.
+        """
+        folder = self.path.parent / 'backups'
+        try:
+            archives = sorted(folder.glob('full-*.zip'), key=lambda path: path.stat().st_mtime)
+        except OSError:
+            return []
+        removed = []
+        for old in archives[:-keep] if keep > 0 else archives:
             try:
-                total += path.stat().st_size
-                count += 1
+                old.unlink()
+                removed.append(str(old))
             except OSError:
                 continue
-        return {'backup_bytes': total, 'backup_files': count}
+        return removed
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -670,9 +670,6 @@ class Library:
                 yield db
         finally:
             db.close()
-    def recover(self):
-        with self.connect() as db:
-            db.execute("UPDATE images SET status='uncertain', error='Отправка прервалась. Нужно проверить доставку.' WHERE status='sending'")
     def add(self, path, source='screenshot', status='inbox', origin=None, created=None):
         path = Path(path).resolve()
         item_id = uuid.uuid4().hex
@@ -727,8 +724,6 @@ class Library:
         params = []
         if status in ('all', 'recent'): sql += "status!='trash'"
         elif status == 'favorites': sql += "favorite=1 AND status!='trash'"
-        elif status == 'queue': sql += "status IN ('queued','sending','failed','uncertain')"
-        elif status == 'archive': sql += "status IN ('sent','archived')"
         else:
             sql += 'status=?'; params.append(status)
         if search:
@@ -773,37 +768,18 @@ class Library:
         with self.connect() as db:
             return db.execute("SELECT COUNT(*) FROM images WHERE status!='trash' AND created>=?",(since,)).fetchone()[0]
     def update(self, item_id, **values):
-        allowed = {'status','title','description','channel','message_id','error','attempts','retry_at','previous_status','favorite','source_url'}
+        allowed = {'status','title','description','previous_status','favorite','source_url'}
         if not values or not set(values) <= allowed: raise ValueError('Invalid update')
         with self.connect() as db:
             db.execute('UPDATE images SET ' + ','.join(f'{k}=?' for k in values) + ' WHERE id=?', [*values.values(), item_id])
-    def enqueue(self, ids, channel, title='', description=''):
-        if not str(channel).isdigit(): raise ValueError('Выбери канал Discord.')
-        with self.connect() as db:
-            for item_id in ids:
-                db.execute("UPDATE images SET status='queued',channel=?,title=?,description=?,error='',retry_at=0 WHERE id=? AND status IN ('inbox','failed')",
-                           (channel,title,description,item_id))
-    def claim(self):
-        with self.connect() as db:
-            if not db.execute("SELECT 1 FROM images WHERE status='queued' AND retry_at<=? LIMIT 1", (time.time(),)).fetchone():
-                return None
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT * FROM images WHERE status='queued' AND retry_at<=? ORDER BY created LIMIT 1", (time.time(),)).fetchone()
-            if row:
-                db.execute("UPDATE images SET status='sending', attempts=attempts+1 WHERE id=?", (row['id'],))
-                return dict(row)
     def trash(self, ids):
         with self.connect() as db:
             for item_id in ids:
-                db.execute("UPDATE images SET previous_status=status,status='trash' WHERE id=? AND status IN ('inbox','failed','sent','archived')", (item_id,))
+                db.execute("UPDATE images SET previous_status=status,status='trash' WHERE id=? AND status!='trash'", (item_id,))
     def restore(self, ids):
         with self.connect() as db:
             for item_id in ids:
                 db.execute("UPDATE images SET status=previous_status WHERE id=? AND status='trash'", (item_id,))
-    def cancel(self, ids):
-        with self.connect() as db:
-            for item_id in ids:
-                db.execute("UPDATE images SET status='inbox',error='' WHERE id=? AND status IN ('queued','failed')", (item_id,))
     def tags(self):
         with self.connect() as db:
             return [dict(row) for row in db.execute(

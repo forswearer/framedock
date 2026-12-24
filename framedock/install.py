@@ -1,6 +1,5 @@
 """Explicit, reversible per-user installation and non-destructive migration."""
 from pathlib import Path
-import ast
 import os
 import shutil
 import subprocess
@@ -28,7 +27,7 @@ Exec="{exe}"{' --background' if background else ''}
 Icon={icon}
 Terminal=false
 Categories=Graphics;
-Keywords=screenshot;capture;discord;headset;
+Keywords=screenshot;capture;headset;
 StartupNotify=false
 StartupWMClass=FrameDock
 '''
@@ -106,27 +105,3 @@ def install(autostart=True):
     _write(entry,desktop())
     set_autostart(autostart)
     return target
-
-def migrate(config,library,legacy):
-    legacy=Path(legacy)
-    total=0
-    for name,status in [('screenshots','inbox'),('hub_storage','inbox'),('archive','archived')]:
-        total+=library.import_folder(legacy/name,config.captures/'Import'/name,status)
-    # Parse literals; never execute old Windows scripts or display their secrets.
-    if not config.token():
-        for path in [legacy/'app/G435_AllInOne.py',legacy/'main.py']:
-            if not path.exists():continue
-            try:tree=ast.parse(path.read_text(encoding='utf-8'))
-            except (OSError,UnicodeError,SyntaxError):continue
-            for node in tree.body:
-                if isinstance(node,ast.Assign):
-                    for variable in node.targets:
-                        if not isinstance(variable,ast.Name):continue
-                        try:value=ast.literal_eval(node.value)
-                        except (ValueError,TypeError):continue
-                        if variable.id=='TOKEN' and isinstance(value,str) and len(value)>30:config.save_token(value)
-                        mapping={'TARGET_CATEGORY_ID':'category_id','HUB_CHANNEL_ID':'hub_id'}
-                        if variable.id in mapping:config.save(**{mapping[variable.id]:str(value)})
-            if config.token():break
-    config.save()
-    return total

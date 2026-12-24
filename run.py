@@ -2,7 +2,6 @@
 import argparse
 import os
 import shutil
-import stat
 import sys
 from pathlib import Path
 
@@ -11,18 +10,16 @@ os.umask(0o077)
 
 parser=argparse.ArgumentParser(description='FrameDock — screenshots and G435 controls for Fedora KDE')
 parser.add_argument('--background',action='store_true',help='start minimized to the tray')
-parser.add_argument('--capture',choices=['capture','region','review','quick'],help='take a capture and exit')
+parser.add_argument('--capture',choices=['capture','region','review'],help='take a capture and exit')
 parser.add_argument('--install',action='store_true',help='install or update the current user installation')
 parser.add_argument('--desktop-folder',action='store_true',help='create a Desktop folder with links to photos and backups')
 parser.add_argument('--snapshot',metavar='ZIP',help='create a full verified library snapshot (database + photos)')
 parser.add_argument('--restore',nargs=2,metavar=('ARCHIVE','DESTINATION'),help='verify and restore a full snapshot into a new empty directory')
-parser.add_argument('--migrate',metavar='DISCORD_FOLDER',help='import an old local Discord folder')
 parser.add_argument('--render',metavar='PNG',help='render the UI without starting network or device services')
 parser.add_argument('--page',choices=['gallery','notes','headset','themes','settings'],default='gallery')
 parser.add_argument('--refresh',action='store_true',help='refresh the running instance')
 parser.add_argument('--ocr',action='store_true',help='index text in screenshots and exit')
 parser.add_argument('--ocr-reindex',action='store_true',help='clear and rebuild the screenshot text index, then exit')
-parser.add_argument('--discord-import',action='store_true',help='import all images from the configured Discord category and exit')
 parser.add_argument('--restart',action='store_true',help='restart the running instance')
 parser.add_argument('--quit',action='store_true',help='quit the running instance')
 parser.add_argument('--diagnostics',action='store_true',help='print local diagnostics without starting the UI')
@@ -98,26 +95,6 @@ if args.ocr or args.ocr_reindex:
         print(trf('Ошибок распознавания: {count}.', count=final['errors']))
     library.close(); sys.exit(0)
 
-if args.discord_import:
-    from framedock.discord_api import Discord
-    token = config.token()
-    category = str(config.get('category_id') or '')
-    if not token or not category.isdigit():
-        print('Set the bot token and Discord category ID first.')
-        library.close(); sys.exit(1)
-    def show_progress(done, total, label):
-        print(f'\r{label} ({done}/{total})', end='', flush=True)
-    try:
-        result = Discord(token).import_category(config, library, category, progress=show_progress)
-    except Exception as error:
-        print('\nImport failed:', error)
-        library.close(); sys.exit(1)
-    print()
-    print(f"Imported: {result['imported']}  skipped: {result['skipped']}  channels: {result['channels']}  errors: {len(result['errors'])}  seconds: {result.get('seconds',0)}")
-    for error in result['errors'][:10]:
-        print(' -', error)
-    library.close(); sys.exit(0)
-
 if args.snapshot:
     def snapshot_progress(done, total, label):
         print(f'\r{label} ({done}/{total})', end='', flush=True)
@@ -154,6 +131,7 @@ def print_diagnostics():
         rows.append(f'{tr("База данных")}: {error}')
     backups=library.backup_stats()
     rows.append(f'{tr("Резервные копии БД")}: '+file_count(backups['backup_files'])+f' · {backups["backup_bytes"]/1024/1024:.1f} MB')
+    rows.append(f'{tr("Полные бэкапы")}: '+file_count(backups['snapshot_files'])+f' · {backups["snapshot_bytes"]/1024/1024:.1f} MB')
     if library.ocr_available():
         languages=library.ocr_languages(config.get('ocr_languages'))
         rows.append(f'{tr("Распознавание текста")}: {tr("готово")}'+(f' ({languages})' if languages else ''))
@@ -164,20 +142,10 @@ def print_diagnostics():
     capture=config.captures
     rows.append(f'{tr("Папка снимков")}: {capture}')
     rows.append(f'{tr("Запись в папку")}: {tr("да") if os.access(capture,os.W_OK) else tr("нет")}')
-    token_path=config.root/'discord-token'
-    token_state=tr('настроен') if config.token() else tr('отсутствует')
-    if config.token():
-        try:token_state+=f' ({oct(stat.S_IMODE(token_path.stat().st_mode))[2:]})'
-        except OSError:pass
-    rows.append(f'{tr("Токен Discord")}: {token_state}')
     cache=config.root/'cache'/'thumbnails'
     try:cache_size=sum(path.stat().st_size for path in cache.rglob('*') if path.is_file())/1024/1024
     except OSError:cache_size=0
     rows.append(f'{tr("Кэш миниатюр")}: {cache_size:.1f} MB')
-    rows.append(f'{tr("Каналов в кэше")}: {len(config.get("channels",[]))}')
-    rows.append(f'{tr("Категория")}: {tr("настроена") if config.get("category_id") else tr("не настроена")}')
-    rows.append(f'{tr("Хаб")}: {tr("включено") if config.get("hub_enabled") else tr("выключено")}')
-    rows.append(f'{tr("Быстрая отправка")}: {tr("включено") if config.get("quick_enabled") else tr("выключено")}')
     rows.append(f'{tr("Захват")}: {config.get("capture_scope")}')
     rows.append(f'{tr("Горячие клавиши")}: '+', '.join(f'{key}={value}' for key,value in config.get("shortcuts",{}).items()))
     import importlib.util
@@ -200,10 +168,7 @@ if args.install:
 if args.desktop_folder:
     from framedock.install import desktop_folder
     print('Desktop folder:',desktop_folder(config))
-if args.migrate:
-    from framedock.install import migrate
-    print('Imported images:',migrate(config,library,args.migrate))
-if args.install or args.migrate or args.desktop_folder:sys.exit(0)
+if args.install or args.desktop_folder:sys.exit(0)
 if args.render:os.environ['QT_QPA_PLATFORM']='offscreen'
 from PySide6.QtWidgets import QApplication,QSystemTrayIcon
 from PySide6.QtCore import QTimer,QLockFile
@@ -233,7 +198,7 @@ if server:
             elif mode=='refresh':window.refresh_all()
             elif mode=='restart':window.restart()
             elif mode=='quit':window.quit()
-            elif mode in ('capture','region','review','quick'):window.take(mode)
+            elif mode in ('capture','region','review'):window.take(mode)
             client.disconnectFromServer()
         client.readyRead.connect(command)
         client.disconnected.connect(lambda:(sockets.remove(client),client.deleteLater()))

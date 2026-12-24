@@ -81,7 +81,7 @@ class Capture(QObject):
         import uuid
         folder=self.config.captures/QDateTime.currentDateTime().toString('yyyy-MM-dd')
         folder.mkdir(parents=True,exist_ok=True)
-        self.target=folder/('Кадр_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
+        self.target=folder/('Screenshot_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
         self.temp=self.target.with_name('.'+self.target.name)
         self.review=mode=='review'; self.mode=mode; self._busy=True
         if mode=='region':
@@ -175,14 +175,18 @@ class Shortcuts(QObject):
             try:
                 self.iface.unRegister(dbus.Array([APP_ID,'capture_ctrl_shift_alt','Снимки','Сохранить весь экран (Ctrl+Shift+Alt+F10)'],signature='s'))
             except Exception: pass
+            try:
+                # The Discord quick-send action (F7) no longer exists; free the key.
+                self.iface.unRegister(dbus.Array([APP_ID,'quick','Снимки','Снимок и быстрая отправка'],signature='s'))
+            except Exception: pass
             labels={
                 'capture':'Сохранить весь экран','capture_shift':'Сохранить весь экран (Shift+F10)',
                 'capture_ctrl':'Сохранить весь экран (Ctrl+F10)','capture_ctrl_shift':'Сохранить весь экран (Ctrl+Shift+F10)',
                 'capture_alt':'Сохранить весь экран (Alt+F10)','capture_shift_alt':'Сохранить весь экран (Shift+Alt+F10)','capture_meta':'Сохранить весь экран (Meta+F10)',
                 'region':'Сохранить фрагмент','review':'Снимок с просмотром',
-                'quick':'Снимок и быстрая отправка','clipboard':'Вставить изображение из буфера',
+                'clipboard':'Вставить изображение из буфера',
             }
-            legacy={'region':{'Shift+F10'},'review':{'Ctrl+F10'},'quick':{'Ctrl+Shift+F10'},'clipboard':{'Ctrl+Alt+F10','Ctrl+C+F10'}}
+            legacy={'region':{'Shift+F10'},'review':{'Ctrl+F10'},'clipboard':{'Ctrl+Alt+F10','Ctrl+C+F10'}}
             failures=[]
             for action,sequence in self.config.get('shortcuts').items():
                 ids=dbus.Array([APP_ID,action,'Снимки',tr(labels.get(action,action))],signature='s')
