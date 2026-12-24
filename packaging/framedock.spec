@@ -1,7 +1,7 @@
 Name:           framedock
-Version:        2.16.0
+Version:        2.17.0
 Release:        1%{?dist}
-Summary:        Local screenshot library with Discord delivery and OCR search
+Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
 BuildArch:      noarch
 Source0:        %{name}-%{version}.tar.gz
@@ -19,8 +19,7 @@ BuildRequires:  desktop-file-utils
 
 %description
 FrameDock is a local-first screenshot library for Fedora KDE. It keeps
-screenshots in SQLite, sends selected images to Discord, and recognizes text
-on screenshots locally with Tesseract so the gallery can be searched by words
+screenshots in SQLite and recognizes text on screenshots locally with Tesseract so the gallery can be searched by words
 visible in the image.
 
 The interface is English by default, with Russian under Settings -> Advanced.
@@ -56,6 +55,17 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Thu Dec 24 2026 FrameDock <framedock@localhost> - 2.17.0-1
+- Remove the Discord integration: delivery queue, channel import, hub sync,
+  quick send (F7), bot token and the network status badge.
+- Clear leftover send states and Discord settings on first start; photos,
+  collections, tags and notes are kept.
+- Keep only the two newest full backups in the backups folder and show
+  their size in Storage and diagnostics.
+- Restore full backups without extracting the whole archive twice.
+- Translate the remaining Russian-only messages and use language-neutral
+  file names for new captures.
+
 * Tue Dec 01 2026 FrameDock <framedock@localhost> - 2.16.0-1
 - Replace the combined collection/status filters with one exclusive sidebar view.
 - Add Recent week/month/6 months/year, All, Unsorted, Favorites, Trash.

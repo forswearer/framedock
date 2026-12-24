@@ -2,12 +2,10 @@ import json
 import struct
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from framedock.core import Config,Library,Gesture,load_image,backup_database,restore_snapshot
 from framedock.notes import NotesStore
-from framedock.discord_api import DiscordError, NetworkWorker
 from framedock.i18n import file_count,set_language
 
 class StoreTests(unittest.TestCase):
@@ -18,33 +16,26 @@ class StoreTests(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
     def add(self,name='test.png'):
         path=self.root/name; path.write_bytes(b'image'); return self.db.add(path)
-    def test_capture_never_automatically_queues(self):
-        item=self.add(); self.assertEqual(self.db.get(item)['status'],'inbox'); self.assertIsNone(self.db.claim())
-    def test_queue_survives_restart(self):
-        item=self.add(); self.db.enqueue([item],'123','title','caption')
-        reopened=Library(self.root); row=reopened.claim()
-        self.assertEqual(row['id'],item); self.assertEqual(row['description'],'caption')
-        self.assertIsNone(reopened.claim())
-    def test_crash_during_send_requires_reconciliation(self):
-        item=self.add(); self.db.enqueue([item],'123'); self.db.claim()
-        self.db.recover(); self.assertEqual(self.db.get(item)['status'],'uncertain'); self.assertIsNone(self.db.claim())
-    def test_concurrent_workers_cannot_claim_same_file(self):
-        item=self.add(); self.db.enqueue([item],'123')
-        with ThreadPoolExecutor(2) as pool: results=list(pool.map(lambda _:self.db.claim(),range(2)))
-        self.assertEqual(sum(r is not None for r in results),1)
+    def test_new_capture_is_in_library(self):
+        item=self.add(); self.assertEqual(self.db.get(item)['status'],'inbox')
+        self.assertEqual([r['id'] for r in self.db.rows('all')],[item])
+    def test_stuck_send_states_are_cleared_on_open(self):
+        items=[self.add(f'{state}.png') for state in ('queued','sending','failed','uncertain')]
+        for item,state in zip(items,('queued','sending','failed','uncertain')):
+            self.db.update(item,status=state)
+        sent=self.add('sent.png'); self.db.update(sent,status='sent')
+        reopened=Library(self.root)
+        self.assertTrue(all(reopened.get(item)['status']=='inbox' for item in items))
+        self.assertEqual(reopened.get(sent)['status'],'sent')
+        reopened.trash([sent]); reopened.restore([sent]); self.assertEqual(reopened.get(sent)['status'],'sent')
     def test_safe_trash_and_restore(self):
         item=self.add(); path=Path(self.db.get(item)['path']); self.db.trash([item]); self.assertTrue(path.exists())
         self.assertEqual(self.db.rows('inbox'),[]); self.db.restore([item]); self.assertEqual(self.db.get(item)['status'],'inbox')
-    def test_sending_item_cannot_be_deleted_or_requeued(self):
-        item=self.add(); self.db.enqueue([item],'123'); self.db.claim(); self.db.trash([item]); self.db.enqueue([item],'456')
-        self.assertEqual(self.db.get(item)['status'],'sending'); self.assertEqual(self.db.get(item)['channel'],'123')
-    def test_sent_file_cannot_be_requeued(self):
-        item=self.add(); self.db.update(item,status='sent'); self.db.enqueue([item],'123'); self.assertIsNone(self.db.claim())
     def test_migration_is_repeatable_and_non_destructive(self):
         folder=self.root/'legacy'; folder.mkdir(); original=folder/'a.png'; original.write_bytes(b'original')
         self.assertEqual(self.db.import_folder(folder,self.root/'new','archived'),1)
         self.assertEqual(self.db.import_folder(folder,self.root/'new','archived'),0)
-        self.assertEqual(original.read_bytes(),b'original'); self.assertEqual(len(self.db.rows('archive')),1)
+        self.assertEqual(original.read_bytes(),b'original'); self.assertEqual(len(self.db.rows('archived')),1)
     def test_dropped_images_are_copied_once_and_invalid_files_are_rejected(self):
         from PySide6.QtGui import QImage,QColor
         source=self.root/'drop';source.mkdir()
@@ -202,6 +193,21 @@ class StoreTests(unittest.TestCase):
         notes=json.loads((destination/'notes.json').read_text(encoding='utf-8'))
         self.assertEqual(notes['notes'][0]['title'],'Snapshot note')
         restored.close()
+        self.assertFalse(any(path.name.startswith('framedock-restore-') for path in self.root.iterdir()))
+    def test_snapshots_in_backups_folder_are_rotated_and_counted(self):
+        import os,time
+        self.add('rotate.png');folder=self.root/'backups';folder.mkdir(exist_ok=True)
+        outside=self.root/'full-outside.zip';self.db.snapshot(outside)
+        old=[]
+        for index in range(3):
+            path=folder/f'full-2020-01-0{index+1}.zip';path.write_bytes(b'old')
+            stamp=time.time()-(10-index)*3600;os.utime(path,(stamp,stamp));old.append(path)
+        result=self.db.snapshot(folder/'full-new.zip')
+        remaining=sorted(path.name for path in folder.glob('full-*.zip'))
+        self.assertEqual(remaining,['full-2020-01-03.zip','full-new.zip'])
+        self.assertEqual(len(result['pruned']),2);self.assertTrue(outside.exists())
+        stats=self.db.backup_stats()
+        self.assertEqual(stats['snapshot_files'],2);self.assertGreater(stats['snapshot_bytes'],0)
     def test_duplicate_groups_use_exact_file_bytes(self):
         paths=[]
         for name,data in [('one.png',b'same'),('two.png',b'same'),('three.png',b'different')]:
@@ -239,10 +245,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.db.get(second)['status'],'trash')
         self.assertEqual(self.db.empty_trash([second])['deleted'],1)
         remaining=self.db.rows('trash');self.assertEqual(len(remaining),1);self.assertEqual(remaining[0]['id'],directory_item)
-    def test_token_is_private(self):
-        self.config.save_token('fake-for-tests'); self.assertEqual((self.root/'discord-token').stat().st_mode & 0o777,0o600)
-    def test_cancel_returns_to_inbox(self):
-        item=self.add(); self.db.enqueue([item],'123'); self.db.cancel([item]); self.assertEqual(self.db.get(item)['status'],'inbox')
     def test_search_is_unicode_case_insensitive(self):
         item=self.add(); self.db.update(item,title='Привет Мир',description='Ёлка и СНЕГ')
         self.assertEqual([r['id'] for r in self.db.rows('inbox','привет')],[item])
@@ -274,15 +276,15 @@ class ConfigTests(unittest.TestCase):
     def test_settings_types_are_coerced(self):
         (self.root/'settings.json').write_text(json.dumps({
             'tile_size':'large','sound':'yes','hub_enabled':'0','language':'xx',
-            'capture_scope':'bad','tile_size':0,'channels':[{'id':'1','name':'a'},{'id':'bad','name':'b'},'x'],
+            'capture_scope':'bad','tile_size':0,'channels':[{'id':'1','name':'a'}],'category_id':'1','quick_enabled':True,
             'shortcuts':{'capture':'F9'},'accent_override':'nope','double_interval':'999'}),encoding='utf-8')
         config=Config(self.root)
         self.assertEqual(config.get('tile_size'),160)
         self.assertTrue(config.get('sound'))
-        self.assertFalse(config.get('hub_enabled'))
+        for key in ('hub_enabled','channels','category_id','quick_enabled'):
+            self.assertIsNone(config.get(key))
         self.assertEqual(config.get('language'),'en')
         self.assertEqual(config.get('capture_scope'),'fullscreen')
-        self.assertEqual(config.get('channels'),[{'id':'1','name':'a'}])
         self.assertEqual(config.get('shortcuts')['capture'],'F9')
         self.assertEqual(config.get('shortcuts')['region'],'F9')
         self.assertEqual(config.get('accent_override'),'')
@@ -302,7 +304,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(shortcuts['capture_ctrl'],'Ctrl+F10')
         self.assertEqual(shortcuts['region'],'F9')
         self.assertEqual(shortcuts['review'],'F8')
-        self.assertEqual(shortcuts['quick'],'F7')
+        self.assertNotIn('quick',shortcuts)
         self.assertEqual(shortcuts['clipboard'],'Meta+Shift+V')
     def test_unsafe_clipboard_shortcut_is_migrated(self):
         (self.root/'settings.json').write_text(json.dumps({'shortcuts':{
@@ -316,11 +318,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Config(self.root).get('language'),'ru')
         config.save(language='xx');self.assertEqual(config.get('language'),'en')
     def test_missing_language_defaults_to_english_without_losing_values(self):
-        (self.root/'settings.json').write_text(json.dumps({'theme':'abyss','category_id':'123'}),encoding='utf-8')
+        (self.root/'settings.json').write_text(json.dumps({'theme':'abyss','tile_size':300}),encoding='utf-8')
         config=Config(self.root)
         self.assertEqual(config.get('language'),'en')
         self.assertEqual(config.get('theme'),'abyss')
-        self.assertEqual(config.get('category_id'),'123')
+        self.assertEqual(config.get('tile_size'),300)
     def test_window_geometry_round_trip(self):
         config=Config(self.root);config.save(window_geometry='AQBC')
         self.assertEqual(Config(self.root).get('window_geometry'),'AQBC')
@@ -342,60 +344,4 @@ class GestureTests(unittest.TestCase):
         g=Gesture(); g.feed('up',1,0); g.feed('up',0,.1)
         self.assertEqual(g.feed('up',1,.4),[('volume','up')]); self.assertEqual(g.tick(.8),[('volume','up')])
 
-class QueueTests(unittest.TestCase):
-    setUp=StoreTests.setUp
-    tearDown=StoreTests.tearDown
-    add=StoreTests.add
-    def test_confirmed_send_moves_to_archive(self):
-        item=self.add(); self.db.enqueue([item],'123'); worker=NetworkWorker(self.config,self.db)
-        class API:
-            def send_image(self,row): return {'id':'456'}
-        worker.send_next(API()); self.assertEqual(self.db.get(item)['status'],'sent'); self.assertEqual(self.db.get(item)['message_id'],'456')
-    def test_rate_limit_persists_retry(self):
-        item=self.add(); self.db.enqueue([item],'123'); worker=NetworkWorker(self.config,self.db)
-        class API:
-            def send_image(self,row):raise DiscordError('limited',429,10)
-        worker.send_next(API()); self.assertEqual(self.db.get(item)['status'],'queued'); self.assertIsNone(self.db.claim())
-    def test_uncertain_send_is_not_blindly_retried(self):
-        item=self.add(); self.db.enqueue([item],'123'); worker=NetworkWorker(self.config,self.db)
-        class API:
-            def send_image(self,row):raise DiscordError('timeout',uncertain=True)
-            def find_delivery(self,row):return '456'
-        worker.send_next(API()); self.assertEqual(self.db.get(item)['status'],'uncertain')
-        self.assertIsNone(self.db.claim()); worker.reconcile(API()); self.assertEqual(self.db.get(item)['status'],'sent')
-    def test_permission_error_requires_user_action(self):
-        item=self.add(); self.db.enqueue([item],'123'); worker=NetworkWorker(self.config,self.db)
-        class API:
-            def send_image(self,row):raise DiscordError('forbidden',403)
-        worker.send_next(API()); self.assertEqual(self.db.get(item)['status'],'failed')
-
 if __name__=='__main__':unittest.main()
-
-class TransportTests(unittest.TestCase):
-    def test_image_upload_contains_expected_payload_and_file(self):
-        import json
-        from email.parser import BytesParser
-        from email.policy import default
-        from framedock.discord_api import Discord
-        class Inspect(Discord):
-            def request(self,route,method='GET',data=None,content_type=None):
-                self.route,self.method=route,method
-                msg=BytesParser(policy=default).parsebytes(('Content-Type: '+content_type+'\r\nMIME-Version: 1.0\r\n\r\n').encode()+data)
-                self.parts=list(msg.iter_parts());return {'id':'777'}
-        with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/'картинка.png';path.write_bytes(b'image-binary')
-            client=Inspect('fake');client.send_image({'path':str(path),'id':'a'*32,'channel':'123','title':'Название','description':'Описание'})
-            self.assertEqual(client.route,'/channels/123/messages');self.assertEqual(client.method,'POST')
-            payload=json.loads(client.parts[0].get_payload(decode=True))
-            self.assertEqual(payload['allowed_mentions'],{'parse':[]});self.assertTrue(payload['enforce_nonce'])
-            self.assertEqual(payload['embeds'][0]['title'],'Название')
-            self.assertEqual(client.parts[1].get_filename(),'a'*32+'.png')
-            self.assertEqual(client.parts[1].get_payload(decode=True),b'image-binary')
-    def test_timeout_after_post_is_ambiguous_but_dns_is_retryable(self):
-        import socket,urllib.error
-        from framedock.discord_api import Discord
-        client=Discord('fake')
-        for exception,uncertain in [(TimeoutError(),True),(urllib.error.URLError(socket.gaierror()),False)]:
-            with patch('urllib.request.urlopen',side_effect=exception):
-                with self.assertRaises(DiscordError) as error:client.request('/channels/123/messages','POST',{})
-                self.assertEqual(error.exception.uncertain,uncertain)

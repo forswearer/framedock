@@ -9,15 +9,14 @@ from PySide6.QtCore import QEventLoop,QTimer,QByteArray,QSize,Qt
 from PySide6.QtGui import QImage,QColor,QPainter
 from framedock.core import Config,Library
 from framedock.ui import Window
-from framedock.discord_api import DiscordError
 from framedock.i18n import get_language,set_language,tr,trf
 
-class ChannelRefreshTests(unittest.TestCase):
+class WindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.config=Config(self.temp.name);self.config.save(capture_dir=str(Path(self.temp.name)/'captures'));self.config.save_token('test-only')
-        self.config.save(channels=[{'id':'123','name':'старый'}]);self.lib=Library(self.config.root);self.window=Window(self.config,self.lib,services=False)
+        self.temp=tempfile.TemporaryDirectory();self.config=Config(self.temp.name);self.config.save(capture_dir=str(Path(self.temp.name)/'captures'))
+        self.lib=Library(self.config.root);self.window=Window(self.config,self.lib,services=False)
     def tearDown(self):
         set_language('en');self.window.timer.stop();self.window.close();self.window.deleteLater();self.app.processEvents();self.temp.cleanup()
     def finish_tasks(self):
@@ -30,22 +29,6 @@ class ChannelRefreshTests(unittest.TestCase):
         return [self.window.grid.item(i).data(Qt.UserRole) for i in range(self.window.grid.count()) if self.window.grid.item(i).data(Qt.UserRole)]
     def headers(self):
         return [self.window.grid.item(i) for i in range(self.window.grid.count()) if self.window.grid.item(i).data(Qt.UserRole+1)]
-    def test_refresh_adds_new_channel_and_keeps_current_selection(self):
-        self.window.channel.setCurrentIndex(1)
-        with patch('framedock.ui.Discord') as client:
-            client.return_value.channels.return_value=[{'id':'123','name':'старый'},{'id':'456','name':'новый'}]
-            self.window.reload_channels();self.finish_tasks()
-        self.assertGreater(self.window.channel.findData('456'),0)
-        self.assertEqual(self.window.channel.currentData(),'123')
-        self.assertTrue(self.window.channel_reload.isEnabled())
-        self.assertEqual(len(Config(self.config.root).get('channels')),2)
-    def test_failed_refresh_keeps_cached_channels_and_reenables_button(self):
-        with patch('framedock.ui.Discord') as client:
-            client.return_value.channels.side_effect=DiscordError('Нет доступа',403)
-            self.window.reload_channels();self.finish_tasks()
-        self.assertGreater(self.window.channel.findData('123'),0)
-        self.assertTrue(self.window.channel_reload.isEnabled())
-        self.assertFalse(self.window.channels_loading)
     def test_caption_draft_is_saved_to_its_original_selection(self):
         for name in ['one.png','two.png']:
             path=Path(self.temp.name)/name;path.write_bytes(b'image');self.lib.add(path)
@@ -54,14 +37,6 @@ class ChannelRefreshTests(unittest.TestCase):
         self.assertEqual(self.lib.get(item_id)['title'],'Моя подпись')
         self.assertFalse(self.window.inspector.isVisible())
 
-    def test_batch_send_preserves_existing_captions_when_fields_are_blank(self):
-        ids=[]
-        for i in range(2):
-            path=Path(self.temp.name)/f'image-{i}.png';path.write_bytes(b'image')
-            item_id=self.lib.add(path);self.lib.update(item_id,title=f'Подпись {i}');ids.append(item_id)
-        self.window.refresh(force=True);self.window.grid.selectAll();self.window.channel.setCurrentIndex(1);self.window.enqueue()
-        self.assertEqual([self.lib.get(i)['title'] for i in ids],['Подпись 0','Подпись 1'])
-        self.assertTrue(all(self.lib.get(i)['status']=='queued' for i in ids))
     def test_dropped_image_is_imported_and_overlay_tracks_the_drag(self):
         from PySide6.QtCore import QMimeData,QPoint,QPointF,QUrl,Qt
         from PySide6.QtGui import QDragEnterEvent,QDropEvent
@@ -211,11 +186,11 @@ class ChannelRefreshTests(unittest.TestCase):
         output=canvas.render_result();same=sum(1 for y in range(20,80) for x in range(20,80) if output.pixelColor(x,y)==image.pixelColor(x,y));self.assertEqual(same,0)
         canvas.annotations=[{'kind':'redact','x1':10,'y1':10,'x2':90,'y2':90,'color':'#000000'}]
         output=canvas.render_result();black=sum(1 for y in range(20,80) for x in range(20,80) if output.pixelColor(x,y)==QColor('#000000'));self.assertEqual(black,3600)
-    def test_archived_photo_hides_discord_send_controls(self):
+    def test_archived_photo_shows_source_link_only_when_known(self):
         path=Path(self.temp.name)/'archived.png';path.write_bytes(b'image');item_id=self.lib.add(path)
         self.lib.update(item_id,status='archived')
         self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
-        self.assertFalse(self.window.discord_box.isVisible())
+        self.assertTrue(self.window.source_link.isHidden())
         self.assertIn('Screenshot',self.window.item_info.text())
     def test_favorite_updates_the_selected_photo_and_filter(self):
         path=Path(self.temp.name)/'favorite.png';path.write_bytes(b'image');item_id=self.lib.add(path)
@@ -338,22 +313,6 @@ class ChannelRefreshTests(unittest.TestCase):
             def clickedButton(self):return self.clicked
         with patch('framedock.ui.QMessageBox',FakeMessageBox):self.window.clear_thumbnail_cache()
         self.assertFalse(thumb.exists());self.assertIn('Cache cleared',self.window.toast.text())
-    def test_network_badge_reports_connection_states(self):
-        self.window.network_status('Discord не подключён')
-        self.assertEqual(self.window.network_badge.text(),'Discord not connected')
-        self.assertEqual(self.window.network_badge.property('state'),'muted')
-        self.window.network_status('Отправляю снимок…')
-        self.assertEqual(self.window.network_badge.text(),'Sending screenshot…')
-        self.assertEqual(self.window.network_badge.property('state'),'busy')
-        self.window.network_status('Нет соединения с Discord.')
-        self.assertEqual(self.window.network_badge.text(),'No connection to Discord.')
-        self.assertEqual(self.window.network_badge.property('state'),'warn')
-        self.window.network_status('Discord подключён')
-        self.assertEqual(self.window.network_badge.property('state'),'ok')
-    def test_library_refresh_without_token_does_not_open_settings(self):
-        self.window.show_gallery('inbox');self.config.save_token('')
-        self.window.refresh_all()
-        self.assertEqual(self.window.stack.currentIndex(),self.window.pages['gallery'])
     def test_search_empty_state_offers_clear_action(self):
         self.window.search.setText('zzz')
         self.assertEqual(self.window.empty.title.text(),'No matches')
@@ -363,14 +322,14 @@ class ChannelRefreshTests(unittest.TestCase):
         self.assertEqual(self.window.empty.action.text(),'Clear search')
         self.window.empty.action.click()
         self.assertEqual(self.window.search.text(),'')
-        self.assertEqual(self.window.empty.title.text(),'No screenshots yet')
+        self.assertEqual(self.window.empty.title.text(),tr('Библиотека пуста'))
         self.assertEqual(self.window.empty.action.text(),'Take a screenshot')
     def test_filter_empty_state_uses_contextual_text(self):
         self.window.show_gallery('trash')
         self.assertEqual(self.window.empty.title.text(),'Trash is empty')
         self.assertTrue(self.window.empty.action.isHidden())
-        self.window.show_gallery('queue')
-        self.assertEqual(self.window.empty.title.text(),'Nothing queued')
+        self.window.show_gallery('favorites')
+        self.assertEqual(self.window.empty.title.text(),tr('В избранном пусто'))
     def test_unshown_window_keeps_previously_saved_geometry(self):
         self.config.save(window_geometry='AQBC');self.window.services=True
         with patch.object(type(self.window),'saveGeometry',return_value=QByteArray()):self.window.save_geometry()
@@ -449,7 +408,7 @@ class LanguageTests(unittest.TestCase):
     def test_language_is_saved_and_applied_after_restart(self):
         self.config.save(language='ru');self.window=Window(self.config,self.lib,services=False)
         self.assertEqual(self.window.windowTitle(),'Снимки')
-        self.assertEqual(self.window.send.text(),'Отправить')
+        self.assertEqual(self.window.edit_button.toolTip(),'Редактировать')
         self.assertEqual(self.window.language.currentData(),'ru')
         self.assertTrue(self.window.advanced_panel.isHidden())
         self.window.toggle_advanced();self.assertFalse(self.window.advanced_panel.isHidden())
@@ -460,9 +419,9 @@ class LanguageTests(unittest.TestCase):
         self.window.timer.stop();self.window.close();self.window.deleteLater();self.app.processEvents()
         self.window=Window(self.config,self.lib,services=False)
         self.assertEqual(self.window.windowTitle(),'Screenshots')
-        self.assertEqual(self.window.send.text(),'Send')
+        self.assertEqual(self.window.edit_button.toolTip(),'Edit')
         self.assertEqual(get_language(),'en')
-        self.assertEqual(tr('Отправить'),'Send')
+        self.assertEqual(tr('Редактировать'),'Edit')
         self.assertEqual(trf('Ничего не совпало с «{query}».',query='abc'),'Nothing matches “abc”.')
         self.assertEqual(trf('Выбрано: {count}',count=3),'Selected: 3')
         self.assertEqual(trf('{count} снимков',count=2),'2 screenshots')

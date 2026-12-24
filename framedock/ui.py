@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBo
     QCheckBox,QSpinBox,QFileDialog,QMessageBox,QDialog,QDialogButtonBox,QLayout,QStyledItemDelegate,QStyle,QSystemTrayIcon,QScrollArea,QRubberBand,QGridLayout,QSlider,QColorDialog,QGraphicsOpacityEffect,QInputDialog,QSizePolicy,QProgressDialog)
 from . import __version__
 from .core import Config, Library, APP_ID, IMAGE_EXT, load_image, clean_tag_names, COLLECTION_COLORS, restore_snapshot
-from .discord_api import Discord, NetworkWorker, DiscordImportWorker
 from .editor import EditorDialog
 from .notes_ui import NotesPage
 from .i18n import LANGUAGES, get_language, set_language, tr, trf, file_count
@@ -22,8 +21,6 @@ from .region import RegionSelector
 
 from .design import THEMES, ALIASES, glyph, dot_icon, Backdrop, ThemeCard, Toggle
 
-STATUS={'inbox':'Не разобрано','queued':'В очереди','sending':'Отправляется','sent':'Отправлено','archived':'Старый архив',
-        'failed':'Ошибка отправки','uncertain':'Проверка доставки','trash':'В корзине'}
 SOURCE_LABELS={'screenshot':'Снимок','clipboard':'Буфер обмена','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт'}
 HEADER_ROLE=Qt.UserRole+1
 def icon(size=64):
@@ -72,7 +69,7 @@ class Task(QRunnable):
     def __init__(self,fn): super().__init__(); self.fn=fn; self.signals=TaskSignals()
     def run(self):
         try: self.signals.result.emit(self.fn())
-        except Exception as e: self.signals.error.emit(str(e) if type(e).__name__=='DiscordError' else 'Операция не выполнена. Проверь настройки и доступ к файлам.')
+        except Exception: self.signals.error.emit('Операция не выполнена. Проверь настройки и доступ к файлам.')
 
 class CropCanvas(QLabel):
     def __init__(self,path):
@@ -166,16 +163,13 @@ class EmptyState(QWidget):
             self.action_kind='collection';self.action.setText(tr('Показать все фото'));self.action.show()
         else:
             options={
-                'inbox':('camera','Нет снимков','Сделай первый снимок — он появится здесь.','capture','Снять снимок'),
-                'queue':('refresh','Очередь пуста','Снимки, ожидающие отправки, появятся здесь.',None,''),
-                'archive':('folder','Архив пуст','Отправленные снимки переходят сюда и остаются на диске.','capture','Снять снимок'),
                 'all':('grid','Библиотека пуста','Сделай первый снимок — он появится здесь.','capture','Снять снимок'),
                 'recent':('clock','Нет недавних снимков','За выбранный период снимков нет.','capture','Снять снимок'),
                 'unsorted':('folder','Нет несортированных','Снимки без коллекции появятся здесь.','capture','Снять снимок'),
                 'favorites':('star','В избранном пусто','Отмечай снимки звездой в инспекторе.',None,''),
                 'trash':('trash','Корзина пуста','Удалённые снимки можно восстановить отсюда.',None,''),
             }
-            name,title,hint,kind,action=options.get(key,options['inbox'])
+            name,title,hint,kind,action=options.get(key,options['all'])
             self.icon_name=name;self.title.setText(tr(title));self.hint.setText(tr(hint))
             self.action_kind=kind or 'capture';self.action.setText(tr(action));self.action.setVisible(bool(kind))
         self.refresh_icon()
@@ -405,13 +399,6 @@ class Cards(QStyledItemDelegate):
         text=row['title'] or time.strftime('%d.%m · %H:%M',time.localtime(row['created']))
         label_rect=QRectF(r.x()+13,r.bottom()-32,r.width()-42,20)
         p.drawText(label_rect,Qt.AlignVCenter,p.fontMetrics().elidedText(text,Qt.ElideRight,int(label_rect.width())))
-        status=row['status']
-        if status in ('failed','uncertain'):
-            badge=QRectF(r.right()-31,r.bottom()-33,20,20)
-            p.setPen(Qt.NoPen);p.setBrush(c['badge_warn']);p.drawEllipse(badge)
-            p.setFont(self.window.card_badge_font);p.setPen(c['badge_ink']);p.drawText(badge,Qt.AlignCenter,'!' if status=='failed' else '?')
-        elif status in ('queued','sending'):
-            p.setPen(Qt.NoPen);p.setBrush(c['accent']);p.drawEllipse(QRectF(r.right()-21,r.bottom()-25,6,6))
         if selected or hover or self.window.select_mode:
             circle=QRectF(ir.right()-30,ir.top()+9,22,22)
             if selected:p.setPen(c['pen_selected']);p.setBrush(c['accent'])
@@ -426,13 +413,12 @@ class Window(QMainWindow):
     def __init__(self,config,library,services=True):
         super().__init__();set_language(config.get('language'));self.setAcceptDrops(True)
         self.config=config;self.library=library;self.services=services
-        self.colors=THEMES['studio'].copy();self.current_filter='inbox';self.active_view='inbox';self.recent_days=self.config.get('recent_days',30);self.selected=[];self.tasks=set();self.closing=False
-        self.last_signature=None;self.last_revision=None;self._updating_selection=False;self._draft_ids=[];self.notes_drafts={};self._restart_requested=False;self.channels_loading=False
+        self.colors=THEMES['studio'].copy();self.current_filter='all';self.active_view='all';self.recent_days=self.config.get('recent_days',30);self.selected=[];self.tasks=set();self.closing=False
+        self.last_signature=None;self.last_revision=None;self._updating_selection=False;self._draft_ids=[];self.notes_drafts={};self._restart_requested=False
         self.active_tag='';self.active_tag_name='';self._tags_dirty=False;self.storage_active=False;self.ocr_indexing=False
         self.active_collection='';self.collection_buttons={};self.collection_colors={};self.collection_names={}
         self.select_mode=False
-        self._network_status='';self.icon_buttons=[];self.nav_buttons={};self.view_buttons={};self.nav_icon_items=[];self.theme_cards={}
-        self.discord_import_worker=None;self.discord_import_progress=None
+        self.icon_buttons=[];self.nav_buttons={};self.view_buttons={};self.nav_icon_items=[];self.theme_cards={}
         self.tray=None;self.tray_available=False
         self.thumbnail_pool=QThreadPool(self);self.thumbnail_pool.setMaxThreadCount(max(2,min(4,(os.cpu_count() or 2)//2)));self.thumbnail_pending=set();self.thumbnail_tasks=set();self._closing_thumbnails=False;self.thumbnail_failures=set();self.thumbnail_meta={}
         # Thumbnails only need to cover the largest card at the configured tile
@@ -447,7 +433,6 @@ class Window(QMainWindow):
         self.thumbnail_version=f'{physical_width}x{physical_height}-2'
         self.scaled_thumbnails=OrderedDict()
         self.card_font=QFont(self.font());self.card_font.setPixelSize(12);self.card_font.setWeight(QFont.Medium)
-        self.card_badge_font=QFont(self.font());self.card_badge_font.setPixelSize(12);self.card_badge_font.setBold(True)
         self.header_font=QFont(self.font());self.header_font.setPixelSize(14);self.header_font.setWeight(QFont.DemiBold)
         self.card_cell=0
         self.setWindowTitle(tr('Снимки'));self.setWindowIcon(icon());self.resize(1360,880);self.setMinimumSize(1060,700)
@@ -468,25 +453,20 @@ class Window(QMainWindow):
         self.stack=QStackedWidget();layout.addWidget(self.stack,1);self.pages={}
         self.make_gallery();self.make_notes();self.make_headset();self.make_themes();self.make_settings()
         self.rebuild_collection_buttons()
-        self.network_badge.setVisible(services)
-        if services:self.set_network_badge('Подключение…','busy')
         self.toast=QLabel(self.root);self.toast.setObjectName('toast');self.toast.setWordWrap(True);self.toast.setAlignment(Qt.AlignCenter);self.toast.hide()
         self.toast_effect=QGraphicsOpacityEffect(self.toast);self.toast_effect.setOpacity(0);self.toast.setGraphicsEffect(self.toast_effect)
         self.toast_timer=QTimer(self);self.toast_timer.setSingleShot(True);self.toast_timer.timeout.connect(self.hide_toast)
         self.metadata_timer=QTimer(self);self.metadata_timer.setSingleShot(True);self.metadata_timer.timeout.connect(self.flush_metadata)
         self.title_edit.textEdited.connect(self.metadata_edited);self.description.textChanged.connect(self.metadata_edited)
-        self.apply_theme();self.refresh_channels();self.show_gallery('inbox');self.install_shortcuts()
+        self.apply_theme();self.show_gallery('all');self.install_shortcuts()
         self.timer=QTimer(self);self.timer.timeout.connect(self.refresh);self.timer.start(5000)
         if services:
             self.scan_active=False;self.scan_timer=QTimer(self);self.scan_timer.timeout.connect(self.scan_folder);self.scan_timer.start(30000)
             QTimer.singleShot(1500,self.scan_folder);self.make_tray()
             QTimer.singleShot(2800,self.start_ocr_index)
-            self.network=NetworkWorker(config,library);self.network.changed.connect(self.refresh);self.network.status.connect(self.network_status)
-            self.network.delivered.connect(lambda name:self.notify('Отправлено',name));self.network.start()
             self.headset=Headset(config);self.headset.status.connect(self.headset_state);self.headset.action.connect(self.notice);self.headset.start()
             self.shortcuts=Shortcuts(config);self.shortcuts.activated.connect(self.take);self.shortcuts.status.connect(self.shortcut_state)
             QTimer.singleShot(200,self.shortcuts.register)
-            if config.token():QTimer.singleShot(1200,lambda:self.reload_channels(interactive=False))
         QApplication.styleHints().colorSchemeChanged.connect(lambda _:self.apply_theme() if self.config.get('theme')=='system' else None)
     def icon_button(self,name,tooltip,callback,size=38,kind='iconButton'):
         b=QToolButton();b.setObjectName(kind);b.setFixedSize(size,size);b.setIconSize(QSize(22,22));b.setToolTip(tooltip);b.setAccessibleName(tooltip);b.setCursor(Qt.PointingHandCursor)
@@ -505,7 +485,7 @@ class Window(QMainWindow):
         c['accent_wash']=tint(c['accent'],24);c['accent_170']=tint(c['accent'],170);c['accent_90']=tint('#000000',90)
         c['line_95']=tint(c['line'],95);c['line_150']=tint(c['line'],150)
         c['card_brush']=QColor(c['card']);c['card_hover']=QColor(c['card']).lighter(107);c['thumb_bg']=QColor(c['bg'])
-        c['text_brush']=QColor(c['text']);c['badge_warn']=QColor('#edae7e');c['badge_ink']=QColor('#20160e')
+        c['text_brush']=QColor(c['text'])
         c['pen_ink']=QPen(QColor(c['ink']),1.8);c['pen_selected']=QPen(QColor(c['accent']),1.5)
         c['pen_hover']=QPen(c['line_150'],1);c['pen_normal']=QPen(c['line_95'],1);c['pen_ring']=QPen(c['accent_170'],1.5)
         down=self.chevron_asset(c['muted'],'down');up=self.chevron_asset(c['muted'],'up')
@@ -735,9 +715,6 @@ class Window(QMainWindow):
         self.collection_manage=self.icon_button('edit',tr('Управление коллекциями'),self.manage_collections,26);head.addWidget(self.collection_manage)
         layout.addLayout(head)
         self.collection_list_layout=QVBoxLayout();self.collection_list_layout.setContentsMargins(0,0,0,0);self.collection_list_layout.setSpacing(2);layout.addLayout(self.collection_list_layout)
-        layout.addWidget(label('Discord','navSection'))
-        for key,title,icon in [('inbox','Новые','inbox'),('queue','В очереди','refresh'),('archive','Архив','storage')]:
-            layout.addWidget(self._nav_button(key,tr(title),icon))
         layout.addStretch()
         scroll.setWidget(inner);outer.addWidget(scroll)
         return frame
@@ -778,11 +755,9 @@ class Window(QMainWindow):
         counts=self.library.counts();total=sum(value for key,value in counts.items() if key!='trash')
         values={
             'all':total,'unsorted':self.library.uncategorized_count(),'favorites':self.library.favorite_count(),
-            'trash':counts.get('trash',0),'inbox':counts.get('inbox',0),
-            'queue':sum(counts.get(s,0) for s in ['queued','sending','failed','uncertain']),
-            'archive':counts.get('sent',0)+counts.get('archived',0),'recent':self.library.recent_count(self.recent_days),
+            'trash':counts.get('trash',0),'recent':self.library.recent_count(self.recent_days),
         }
-        labels={'recent':'Недавние','all':'Все фото','unsorted':'Несортированные','favorites':'Избранное','trash':'Корзина','inbox':'Новые','queue':'В очереди','archive':'Архив'}
+        labels={'recent':'Недавние','all':'Все фото','unsorted':'Несортированные','favorites':'Избранное','trash':'Корзина'}
         for key,title in labels.items():
             b=self.view_buttons.get(key)
             if b:
@@ -1132,7 +1107,6 @@ class Window(QMainWindow):
     def make_gallery(self):
         page=QWidget();v=QVBoxLayout(page);v.setContentsMargins(0,10,0,0);v.setSpacing(20)
         header=QHBoxLayout();header.addWidget(label(tr('Снимки'),'title'))
-        self.network_badge=label(tr('Подключение…'),'badge');self.network_badge.setObjectName('badge');header.addWidget(self.network_badge,0,Qt.AlignVCenter)
         header.addStretch()
         self.select_button=self.icon_button('check',tr('Выбрать несколько'),self.toggle_select_mode);self.select_button.setCheckable(True);header.addWidget(self.select_button)
         self.reload_button=self.icon_button('refresh',tr('Обновить библиотеку'),self.refresh_library);header.addWidget(self.reload_button)
@@ -1186,14 +1160,7 @@ class Window(QMainWindow):
         notes_head=QHBoxLayout();notes_head.setSpacing(8);notes_head.addWidget(label(tr('Заметки'),'muted'));notes_head.addStretch();self.notes_count=label('','sectionhint');notes_head.addWidget(self.notes_count);self.notes_clear=self.icon_button('close',tr('Очистить заметку'),self.clear_notes,24);notes_head.addWidget(self.notes_clear);side.addLayout(notes_head)
         self.description=QPlainTextEdit();self.description.setPlaceholderText(tr('Добавь заметку к снимку…'));self.description.setFixedHeight(96);side.addWidget(self.description)
         self.notes_status=label('','sectionhint');side.addWidget(self.notes_status)
-        self.discord_link=button(tr('Открыть в Discord'),self.open_source_link);self.discord_link.setObjectName('link');self.discord_link.hide();side.addWidget(self.discord_link)
-        self.discord_box=QWidget();discord_layout=QVBoxLayout(self.discord_box);discord_layout.setContentsMargins(0,0,0,0);discord_layout.setSpacing(13)
-        channelrow=QHBoxLayout();channelrow.setSpacing(8);self.channel=QComboBox();self.channel.setMinimumWidth(210);channelrow.addWidget(self.channel,1)
-        self.channel_reload=self.icon_button('refresh',tr('Обновить каналы Discord'),lambda:self.reload_channels(),36);channelrow.addWidget(self.channel_reload);discord_layout.addLayout(channelrow)
-        self.send=button(tr('Отправить'),self.enqueue,True);discord_layout.addWidget(self.send)
-        self.error_label=label('','muted');self.error_label.hide();discord_layout.addWidget(self.error_label)
-        self.retry=button(tr('Повторить'),self.retry_selected);discord_layout.addWidget(self.retry);self.cancel=button(tr('Отменить отправку'),self.cancel_selected);discord_layout.addWidget(self.cancel)
-        side.addWidget(self.discord_box)
+        self.source_link=button(tr('Открыть источник'),self.open_source_link);self.source_link.setObjectName('link');self.source_link.hide();side.addWidget(self.source_link)
         actions=QHBoxLayout();actions.setSpacing(10)
         self.edit_button=self.icon_button('edit',tr('Редактировать'),self.edit_image);actions.addWidget(self.edit_button)
         self.crop_button=self.icon_button('crop',tr('Обрезать'),self.crop);actions.addWidget(self.crop_button)
@@ -1279,20 +1246,7 @@ class Window(QMainWindow):
         row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Сохранить'),self.save_settings,True));capture.addLayout(row)
         extras=self.section(tr('Оформление и устройства'),v,tr('Темы и кнопки G435.'))
         row=QHBoxLayout();row.addWidget(button(tr('Темы и акцент'),lambda:self.show_page('themes')));row.addWidget(button(tr('Наушники G435'),lambda:self.show_page('headset')));row.addStretch();extras.addLayout(row)
-        discord=self.section('Discord',v,tr('Токен бота, категория и доставка.'))
-        row=QHBoxLayout();row.addWidget(button(tr('Обновить каналы'),lambda:self.reload_channels()));self.import_channels_button=button(tr('Импортировать каналы'),self.import_discord_channels);row.addWidget(self.import_channels_button);edit=button(tr('Настроить'));edit.setCheckable(True);row.addWidget(edit);row.addStretch();discord.addLayout(row)
-        details=QWidget();dv=QVBoxLayout(details);dv.setContentsMargins(0,4,0,0);dv.setSpacing(15);df=QFormLayout();df.setVerticalSpacing(14);df.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        self.token_edit=QLineEdit(self.config.token());self.token_edit.setEchoMode(QLineEdit.Password);df.addRow(tr('Токен'),self.token_edit)
-        self.category_edit=QLineEdit(self.config.get('category_id'));df.addRow(tr('Категория'),self.category_edit)
-        self.hub_edit=QLineEdit(self.config.get('hub_id'));df.addRow(tr('Хаб'),self.hub_edit);dv.addLayout(df)
-        self.hub_on=Toggle(tr('Забирать изображения из хаба'));self.hub_on.setChecked(self.config.get('hub_enabled'));dv.addWidget(self.hub_on)
-        self.quick=QComboBox();dv.addWidget(self.quick);self.quick_on=Toggle(tr('Быстрая отправка'));self.quick_on.setChecked(self.config.get('quick_enabled'));self.quick_on.setToolTip('F7');dv.addWidget(self.quick_on)
-        dv.addWidget(button(tr('Сохранить Discord'),self.connect_discord,True))
-        def show_details(visible):
-            details.setVisible(visible);edit.setText(tr('Скрыть') if visible else tr('Настроить'))
-        edit.toggled.connect(show_details);show_details(not bool(self.config.token()))
-        discord.addWidget(details)
-        other=self.section(tr('Приложение'),v,tr('Горячие клавиши, импорт и обновления.'));row=QHBoxLayout();row.addWidget(button(tr('Горячие клавиши'),lambda:QProcessStart('systemsettings',['kcm_keys'])));row.addWidget(button(tr('Импорт'),self.import_legacy));row.addWidget(button(tr('Папка на рабочем столе'),self.create_desktop_folder));row.addWidget(button(tr('Перезапустить'),self.restart));row.addStretch();other.addLayout(row)
+        other=self.section(tr('Приложение'),v,tr('Горячие клавиши и обновления.'));row=QHBoxLayout();row.addWidget(button(tr('Горячие клавиши'),lambda:QProcessStart('systemsettings',['kcm_keys'])));row.addWidget(button(tr('Папка на рабочем столе'),self.create_desktop_folder));row.addWidget(button(tr('Перезапустить'),self.restart));row.addStretch();other.addLayout(row)
         divider=QFrame();divider.setObjectName('divider');divider.setFixedHeight(1);other.addWidget(divider)
         self.advanced_button=button('▸ '+tr('Дополнительно'),self.toggle_advanced);self.advanced_button.setObjectName('disclosure');other.addWidget(self.advanced_button,0,Qt.AlignLeft)
         self.advanced_panel=QWidget();adv=QFormLayout(self.advanced_panel);adv.setContentsMargins(0,2,0,0);adv.setVerticalSpacing(12);adv.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -1356,16 +1310,6 @@ class Window(QMainWindow):
         confirm=box.addButton(tr('Переиндексировать'),QMessageBox.AcceptRole);cancel=box.addButton(tr('Отмена'),QMessageBox.RejectRole);box.setDefaultButton(cancel);box.exec()
         if box.clickedButton() is not confirm:return
         self.start_ocr_index(force=True)
-    def set_network_badge(self,text,state):
-        self.network_badge.setText(tr(text));self.network_badge.setToolTip(tr(text));self.network_badge.setProperty('state',state)
-        style=self.network_badge.style();style.unpolish(self.network_badge);style.polish(self.network_badge);self.network_badge.update()
-    def network_status(self,text):
-        self._network_status=text
-        if text=='Discord не подключён':state='muted'
-        elif text.startswith('Отправляю'):state='busy'
-        elif text.startswith('Discord подключён') or text.startswith('Отправлено в Discord'):state='ok'
-        else:state='warn'
-        self.set_network_badge(text,state)
     def headset_state(self,text):
         self.headset_status.setToolTip(tr(text));self.headset_status.setText(tr('Подключена') if text.startswith('G435 подключена') else tr('Выключено') if 'выключено' in text else tr('Недоступна'))
     def shortcut_state(self,text):
@@ -1453,7 +1397,8 @@ class Window(QMainWindow):
         section=QFrame();section.setObjectName('section');v=QVBoxLayout(section);v.setContentsMargins(20,18,20,18);v.setSpacing(10)
         rows=[('Снимки',stats['capture_bytes'],stats['capture_files']),('Корзина',stats['trash_bytes'],stats['trash_files']),
               ('Кэш миниатюр',stats['cache_bytes'],stats['cache_files']),('База данных',stats.get('db_bytes',0),None),
-              ('Резервные копии БД',stats.get('backup_bytes',0),stats.get('backup_files',0))]
+              ('Резервные копии БД',stats.get('backup_bytes',0),stats.get('backup_files',0)),
+              ('Полные бэкапы',stats.get('snapshot_bytes',0),stats.get('snapshot_files',0))]
         for title,size,files in rows:
             row=QHBoxLayout();row.addWidget(label(tr(title),'cardtitle'));row.addStretch()
             value=f'{format_size(size)} · '+file_count(files) if files is not None else format_size(size)
@@ -1489,7 +1434,7 @@ class Window(QMainWindow):
         dup_list.currentItemChanged.connect(lambda current,previous:(reveal.setEnabled(current is not None),keep.setEnabled(current is not None)))
         dialog.exec()
     def create_full_backup(self):
-        default=Path.home()/'Desktop'/'FrameDock'/'Backups'/('full-'+time.strftime('%Y-%m-%d-%H%M%S')+'.zip')
+        default=self.config.root/'backups'/('full-'+time.strftime('%Y-%m-%d-%H%M%S')+'.zip')
         path,_=QFileDialog.getSaveFileName(self,tr('Полный бэкап'),str(default),'ZIP (*.zip)')
         if not path:return
         if not path.lower().endswith('.zip'):path+='.zip'
@@ -1504,9 +1449,10 @@ class Window(QMainWindow):
     def full_backup_done(self,result):
         text=trf('Полный бэкап: {count} файлов · {size}.',count=result['present'],size=format_size(result['bytes']))
         if result.get('missing'):text+=' '+trf('Недоступно файлов: {count}.',count=len(result['missing']))
+        if result.get('pruned'):text+=' '+trf('Старых полных бэкапов удалено: {count}.',count=len(result['pruned']))
         self.notice(text)
     def restore_full_backup(self):
-        archive,_=QFileDialog.getOpenFileName(self,tr('Восстановить библиотеку'),str(Path.home()/'Desktop'/'FrameDock'/'Backups'),'ZIP (*.zip)')
+        archive,_=QFileDialog.getOpenFileName(self,tr('Восстановить библиотеку'),str(self.config.root/'backups'),'ZIP (*.zip)')
         if not archive:return
         destination=QFileDialog.getExistingDirectory(self,tr('Куда восстановить'),str(Path.home()/'Desktop'))
         if not destination:return
@@ -1533,8 +1479,6 @@ class Window(QMainWindow):
         group=item.data(Qt.UserRole);rows=sorted(group['rows'],key=lambda row:row['created'])
         extras=rows[:-1];keep=rows[-1]
         if not extras:return
-        blocked=[row for row in extras if row['status'] in ('queued','sending','uncertain')]
-        if blocked:return self.notice('Нельзя удалить снимок, который стоит в очереди или проверяется.',error=True)
         total=0
         for row in extras:
             try:total+=Path(row['path']).stat().st_size
@@ -1571,66 +1515,8 @@ class Window(QMainWindow):
     def refresh_library(self):self.flush_metadata();self.refresh(force=True)
     def refresh_all(self):
         self.refresh_library()
-        if self.config.token():self.reload_channels(interactive=False)
-    def reload_channels(self,interactive=True):
-        if self.channels_loading:return
-        if not self.config.token():
-            if interactive:self.show_page('settings')
-            return self.notice('Добавь токен бота в настройках.')
-        self.channels_loading=True;self.channel_reload.setEnabled(False)
-        def finish(channels):
-            self.config.save(channels=channels);self.refresh_channels();self.channels_loading=False;self.channel_reload.setEnabled(True)
-            if interactive:self.notice('Каналы обновлены')
-        def failed(error):
-            self.channels_loading=False;self.channel_reload.setEnabled(True);self.notice(error,error=True)
-        self.run_task(lambda:Discord(self.config.token()).channels(self.config.get('category_id')),finish,failed)
-    def import_discord_channels(self):
-        if self.discord_import_worker:return self.notice('Импорт уже выполняется.')
-        token=self.config.token();category=str(self.config.get('category_id') or '')
-        if not token:self.show_page('settings');return self.notice('Добавь токен бота в настройках.')
-        if not category.isdigit():return self.notice('Выбери категорию Discord в настройках.')
-        channels=self.config.get('channels',[])
-        if not channels:return self.notice('Сначала обнови каналы.')
-        box=QMessageBox(self);box.setIcon(QMessageBox.Question);box.setWindowTitle(tr('Импорт из Discord'))
-        box.setText(trf('Импортировать {count} каналов и все изображения из выбранной категории?',count=len(channels)))
-        box.setInformativeText(tr('Уже импортированные снимки не скачаются повторно. Это может занять время.'))
-        confirm=box.addButton(tr('Импортировать'),QMessageBox.AcceptRole);cancel=box.addButton(tr('Отмена'),QMessageBox.RejectRole);box.setDefaultButton(confirm);box.exec()
-        if box.clickedButton() is not confirm:return
-        self.discord_import_progress=QProgressDialog(tr('Импортируем каналы…'),tr('Отмена'),0,len(channels),self)
-        self.discord_import_progress.setWindowTitle(tr('Импорт из Discord'));self.discord_import_progress.setWindowModality(Qt.WindowModal)
-        self.discord_import_progress.setMinimumDuration(0);self.discord_import_progress.setAutoClose(False);self.discord_import_progress.setAutoReset(False);self.discord_import_progress.show()
-        worker=DiscordImportWorker(token,category,self.config,self.library)
-        worker.progress.connect(self.discord_import_progress_update)
-        worker.done.connect(self.discord_import_finished)
-        worker.failed.connect(self.discord_import_failed)
-        worker.finished.connect(worker.deleteLater)
-        self.discord_import_progress.canceled.connect(worker.stop)
-        self.discord_import_worker=worker;self.import_channels_button.setEnabled(False);worker.start()
-    def discord_import_progress_update(self,done,total,label):
-        if not self.discord_import_progress:return
-        self.discord_import_progress.setMaximum(max(1,total));self.discord_import_progress.setValue(done);self.discord_import_progress.setLabelText(label)
-    def discord_import_finished(self,result):
-        if self.discord_import_progress:
-            self.discord_import_progress.close();self.discord_import_progress.deleteLater();self.discord_import_progress=None
-        self.discord_import_worker=None;self.import_channels_button.setEnabled(True)
-        self.rebuild_collection_buttons();self.last_rendered_filter=None;self.refresh(force=True)
-        parts=[trf('Импортировано: {count}.',count=result.get('imported',0)),trf('Пропущено: {count}.',count=result.get('skipped',0))]
-        if result.get('errors'):parts.append(trf('Ошибок: {count}.',count=len(result['errors'])))
-        if result.get('cancelled'):parts.append(tr('Импорт остановлен.'))
-        self.notice(' '.join(parts))
-        if result.get('imported'):self.start_ocr_index()
-    def discord_import_failed(self,message):
-        if self.discord_import_progress:
-            self.discord_import_progress.close();self.discord_import_progress.deleteLater();self.discord_import_progress=None
-        self.discord_import_worker=None;self.import_channels_button.setEnabled(True);self.notice(message,error=True)
     def search_changed(self,text):
         self.search_clear.setVisible(bool(text));self.refresh(force=True)
-    def refresh_channels(self):
-        items=self.config.get('channels',[])
-        for combo in [self.channel,self.quick]:
-            previous=combo.currentData();combo.blockSignals(True);combo.clear();combo.addItem(tr('Канал…'),'')
-            for item in items:combo.addItem('#'+item['name'],item['id'])
-            selected=previous or self.config.get('quick_channel');combo.setCurrentIndex(max(0,combo.findData(selected)));combo.blockSignals(False)
     def show_page(self,key):
         if key=='connections':key='settings'
         self.flush_metadata();self.stack.setCurrentIndex(self.pages[key]);self.setWindowTitle(tr({'gallery':'Снимки','notes':'Заметки','headset':'Наушники','themes':'Темы','settings':'Настройки'}[key]))
@@ -1684,7 +1570,7 @@ class Window(QMainWindow):
             item=QListWidgetItem();item.setData(Qt.UserRole,row)
             tags=' · '.join('#'+name for name in row.get('tags',[]))
             collection_name=self.collection_names.get(row.get('collection_id',''),'')
-            tip=row['name']+'\n'+tr(STATUS[row['status']])+('\n'+collection_name if collection_name else '')+('\n'+tags if tags else '')+('\n'+row['ocr_snippet'] if row.get('ocr_snippet') else '')
+            tip=row['name']+('\n'+tr('В корзине') if row['status']=='trash' else '')+('\n'+collection_name if collection_name else '')+('\n'+tags if tags else '')+('\n'+row['ocr_snippet'] if row.get('ocr_snippet') else '')
             item.setToolTip(tip);self.grid.addItem(item)
             if row['id'] in selected_ids:item.setSelected(True)
         self.grid.blockSignals(False);self.last_rendered_filter=self.active_view
@@ -1714,13 +1600,10 @@ class Window(QMainWindow):
             notes=self.notes_drafts.get(row['id'],row['description'])
             self.description.setPlainText(notes);self.notes_count.setText(f'{len(notes)} / 4096');self.notes_clear.setEnabled(bool(notes));self.notes_status.setText(tr('Черновик не сохранён') if row['id'] in self.notes_drafts else '')
             favorite=bool(row.get('favorite'));self.favorite_button.setChecked(favorite);self.favorite_button.setToolTip(tr('Убрать из избранного') if favorite else tr('В избранное'))
-            source_url=row.get('source_url') or '';self.discord_link.setVisible(bool(source_url));self.discord_link.setToolTip(source_url)
-            sendable=row['status'] in ('inbox','failed','queued','sending','uncertain');self.discord_box.setVisible(sendable)
-            self.send.setEnabled(row['status'] in ('inbox','failed'));self.retry.setVisible(row['status'] in ('failed','uncertain'));self.cancel.setVisible(row['status'] in ('queued','failed'))
+            source_url=row.get('source_url') or '';self.source_link.setVisible(bool(source_url));self.source_link.setToolTip(source_url)
             self.edit_button.setEnabled(True);self.crop_button.setEnabled(True);self.copy_text_button.setEnabled(bool(row.get('ocr_snippet')))
-            self.trash_button.setEnabled(row['status'] not in ('sending','queued','uncertain'));self.trash_button.setToolTip(tr('Восстановить') if self.active_view=='trash' else tr('В корзину'))
+            self.trash_button.setEnabled(True);self.trash_button.setToolTip(tr('Восстановить') if self.active_view=='trash' else tr('В корзину'))
             text=(row.get('ocr_snippet') or '').strip();self.ocr_label.setText(trf('Текст: {value}',value=text) if text else '');self.ocr_label.setVisible(bool(text))
-            self.error_label.setText(tr(row['error']));self.error_label.setVisible(bool(self.error_label.text()))
             self.tags_edit.setPlaceholderText(tr('Теги через запятую'));self.tags_edit.setEnabled(True);self._tags_dirty=False
         else:
             self.inspector_stack.setCurrentIndex(2);self.multi_title.setText(trf('Выбрано: {count}',count=len(rows)))
@@ -1775,8 +1658,8 @@ class Window(QMainWindow):
             self.start_region_capture(); return
         if getattr(self,'region_selector',None) is not None:
             return
-        if mode=='quick' and not (self.config.get('quick_enabled') and self.config.get('quick_channel') and self.config.token()):
-            self.notify('Быстрая отправка выключена','Включи её в настройках.'); return
+        if mode not in ('capture','review','window'):
+            return
         # Never include FrameDock itself in a capture, even when it is visible
         # but not the active window (for example after a global shortcut).
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
@@ -1808,7 +1691,7 @@ class Window(QMainWindow):
         self.region_selector=None
         folder=self.config.captures/QDateTime.currentDateTime().toString('yyyy-MM-dd')
         folder.mkdir(parents=True,exist_ok=True)
-        target=folder/('Фрагмент_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
+        target=folder/('Region_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
         from PySide6.QtGui import QImageWriter
         writer=QImageWriter(str(target),b'png');writer.setQuality(85)
         if not writer.write(image):
@@ -1904,7 +1787,7 @@ class Window(QMainWindow):
             self.notify('В буфере нет изображения','Скопируй картинку и повтори.'); return
         folder=self.config.captures/QDateTime.currentDateTime().toString('yyyy-MM-dd')
         folder.mkdir(parents=True,exist_ok=True)
-        target=folder/('Вставка_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
+        target=folder/('Paste_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
         from PySide6.QtGui import QImageWriter
         writer=QImageWriter(str(target),b'png'); writer.setQuality(85)
         if not writer.write(image):
@@ -1922,29 +1805,13 @@ class Window(QMainWindow):
                     self.click_sound=QSoundEffect(self); self.click_sound.setSource(QUrl.fromLocalFile(str(Path(__file__).parent.parent/'assets/click.wav'))); self.click_sound.setVolume(.85)
                 self.click_sound.play()
             except Exception: pass
-        if self.config.get('capture_notification'): self.notify('Снимок сохранён','Найдёшь его в неразобранных.')
-        if self.capture.mode=='quick':
-            self.library.enqueue([item_id],self.config.get('quick_channel')); self.refresh(force=True)
-            if hasattr(self,'network'):self.network.wake()
+        if self.config.get('capture_notification'): self.notify('Снимок сохранён','Найдёшь его в библиотеке.')
         if review:
-            self.show_gallery('inbox'); self.select_id(item_id); self.bring_forward()
+            self.show_gallery('all'); self.select_id(item_id); self.bring_forward()
         elif getattr(self,'_capture_restore',False):
             self.bring_forward()
         self._capture_restore=False
     def bring_forward(self): self.showNormal(); self.raise_(); self.activateWindow()
-    def cancel_selected(self): self.library.cancel(self.selected); self.refresh(force=True); self.notice('Снимки возвращены в неразобранные')
-    def retry_selected(self):
-        rows=[self.library.get(i) for i in self.selected]
-        uncertain=[r for r in rows if r['status']=='uncertain']
-        if uncertain:
-            box=QMessageBox(self);box.setIcon(QMessageBox.Question);box.setWindowTitle(tr('Проверка доставки'))
-            box.setText(tr('Сначала проверь канал Discord: сообщение могло уйти до обрыва соединения.\n\nПовторить отправку выбранных снимков? Если они уже есть в канале, возможен дубликат.'))
-            confirm=box.addButton(tr('Повторить'),QMessageBox.YesRole);box.addButton(tr('Отмена'),QMessageBox.NoRole);box.setDefaultButton(confirm);box.exec()
-            if box.clickedButton() is not confirm:return
-        for r in rows:
-            if r['status'] in ('failed','uncertain') and r['channel']:
-                self.library.update(r['id'],status='queued',retry_at=0,error='')
-        self.refresh(force=True)
     def trash_selected(self):
         if self.active_view=='trash': self.library.restore(self.selected)
         else:self.library.trash(self.selected)
@@ -2028,7 +1895,7 @@ class Window(QMainWindow):
             if image.isNull():return self.notice('Фрагмент не выделен. Оригинал сохранён.')
             target=self.config.captures/(tr('Фрагмент')+'_'+time.strftime('%Y-%m-%d_%H-%M-%S')+'_'+uuid.uuid4().hex[:6]+'.png')
             if not image.save(str(target)):return self.notice('Не удалось сохранить фрагмент.')
-            item_id=self.library.add(target,'crop'); self.show_gallery('inbox'); self.select_id(item_id); self.notice('Фрагмент сохранён отдельным снимком')
+            item_id=self.library.add(target,'crop'); self.show_gallery('all'); self.select_id(item_id); self.notice('Фрагмент сохранён отдельным снимком')
     def choose_folder(self):
         directory=QFileDialog.getExistingDirectory(self,tr('Папка для новых снимков'),self.folder.text())
         if directory:self.folder.setText(directory)
@@ -2057,19 +1924,6 @@ class Window(QMainWindow):
         try:path=desktop_folder(self.config)
         except OSError as error:return self.notice(str(error),error=True)
         self.notice(trf('Папка создана: {path}',path=path))
-    def import_legacy(self):
-        start=self.config.get('legacy_import_dir') or str(Path.home()/'Desktop'/'Important'/'Discord')
-        if not Path(start).exists():start=str(Path.home())
-        folder=QFileDialog.getExistingDirectory(self,tr('Выбери старую папку Discord'),start)
-        if not folder:return
-        self.config.save(legacy_import_dir=folder)
-        self.notice('Копируем старые снимки и архив…')
-        def perform():
-            total=0
-            for name,status in [('screenshots','inbox'),('hub_storage','inbox'),('archive','archived')]:
-                total+=self.library.import_folder(Path(folder)/name,self.config.captures/'Import'/name,status)
-            return total
-        self.run_task(perform,lambda n:(self.refresh(force=True),self.notice(trf('Импортировано: {count}. Исходные файлы сохранены.',count=n))))
     def hideEvent(self,event):
         QPixmapCache.clear();self.scaled_thumbnails.clear();super().hideEvent(event)
     def keyPressEvent(self,event):
@@ -2129,20 +1983,6 @@ class Window(QMainWindow):
         slide=QPropertyAnimation(self.toast,b'pos',self);slide.setDuration(190);slide.setStartValue(QPoint(x,y+8));slide.setEndValue(QPoint(x,y));slide.setEasingCurve(QEasingCurve.OutCubic)
         self.toast_animations=(fade,slide);fade.start();slide.start()
         self.toast_timer.start(3800)
-    def enqueue(self):
-        self.flush_metadata()
-        if not self.config.token():self.show_page('settings');return self.notice('Добавь токен бота.')
-        channel=self.channel.currentData()
-        if not channel:return self.notice('Выбери канал.')
-        if len(self.description.toPlainText())>4096:return self.notice('Описание длиннее 4096 символов.')
-        ids=list(self.selected)
-        if len(ids)>1 and not self.title_edit.text() and not self.description.toPlainText():
-            for item_id in ids:
-                row=self.library.get(item_id);self.library.enqueue([item_id],channel,row['title'],row['description'])
-        else:self.library.enqueue(ids,channel,self.title_edit.text(),self.description.toPlainText())
-        self.refresh(force=True)
-        if hasattr(self,'network'):self.network.wake()
-        self.notice('Добавлено в очередь')
     def save_settings(self):
         try:
             folder=Path(self.folder.text()).expanduser().resolve();folder.mkdir(parents=True,exist_ok=True)
@@ -2151,31 +1991,22 @@ class Window(QMainWindow):
             from .install import set_autostart
             set_autostart(self.autostart.isChecked());self.notice('Сохранено')
         except OSError:self.notice('Нет доступа к папке.')
-    def connect_discord(self):
-        token=self.token_edit.text().strip();category=self.category_edit.text().strip();hub=self.hub_edit.text().strip()
-        if not token or not category.isdigit() or (hub and not hub.isdigit()):return self.notice('Проверь токен и ID каналов.')
-        self.config.save_token(token);self.config.save(category_id=category,hub_id=hub,hub_enabled=self.hub_on.isChecked(),quick_channel=self.quick.currentData() or '',quick_enabled=self.quick_on.isChecked())
-        self.reload_channels()
-        if hasattr(self,'network'):self.network.wake(reset_cooldown=True)
     def make_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self.tray=None;self.tray_available=False;return
         self.tray=QSystemTrayIcon(icon(),self);self.tray.setToolTip(tr('Снимки'));menu=QMenu()
         menu.addAction(tr('Открыть'),self.bring_forward);menu.addSeparator();menu.addAction(tr('Снимок'),lambda:self.take('capture'));menu.addAction(tr('Фрагмент'),lambda:self.take('region'));menu.addAction(tr('Вставить из буфера'),lambda:self.take('clipboard'))
-        menu.addSeparator();menu.addAction(tr('Обновить каналы'),lambda:self.reload_channels());menu.addAction(tr('Перезапустить'),self.restart);menu.addAction(tr('Выход'),self.quit);self.tray.setContextMenu(menu);self.tray.show()
+        menu.addSeparator();menu.addAction(tr('Перезапустить'),self.restart);menu.addAction(tr('Выход'),self.quit);self.tray.setContextMenu(menu);self.tray.show()
         self.tray_available=QSystemTrayIcon.isSystemTrayAvailable()
         self.tray.activated.connect(lambda reason:self.bring_forward() if reason==QSystemTrayIcon.Trigger else None)
     def restart(self):self._restart_requested=True;self.quit()
     def quit(self):
         if getattr(self,'notes_page',None):self.notes_page.save_on_exit()
         self.flush_metadata();self.save_geometry();self.timer.stop();self._closing_thumbnails=True;self.thumbnail_pool.clear()
-        if getattr(self,'discord_import_worker',None) and self.discord_import_worker.isRunning():
-            self.discord_import_worker.stop()
-        if hasattr(self,'network'):
-            self.scan_timer.stop();self.network.stop();self.headset.stop();self.shortcuts.close();self.hide();self.shutdown_timer=QTimer(self)
+        if hasattr(self,'headset'):
+            self.scan_timer.stop();self.headset.stop();self.shortcuts.close();self.hide();self.shutdown_timer=QTimer(self)
             def finish():
-                import_running=bool(getattr(self,'discord_import_worker',None) and self.discord_import_worker.isRunning())
-                if not self.network.isRunning() and not self.headset.isRunning() and not self.tasks and not self.capture.busy and self.thumbnail_pool.activeThreadCount()==0 and not import_running:
+                if not self.headset.isRunning() and not self.tasks and not self.capture.busy and self.thumbnail_pool.activeThreadCount()==0:
                     self.shutdown_timer.stop();self.finish_quit()
             self.shutdown_timer.timeout.connect(finish);self.shutdown_timer.start(100)
         else:
