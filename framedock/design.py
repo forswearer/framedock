@@ -71,6 +71,8 @@ PATHS={
  'clipboard':'<rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V3h6v2M9 10h6M9 14h6"/>',
  'clock':'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
  'inbox':'<path d="M4 5h16v14H4zM4 12h4l2 2h4l2-2h4"/>',
+ 'sort':'<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',
+ 'calendar':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
  'external':'<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4"/>',
 }
 

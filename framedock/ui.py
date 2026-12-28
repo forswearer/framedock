@@ -6,7 +6,7 @@ import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from PySide6.QtCore import Qt, QFileSystemWatcher, QMimeData, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray
+from PySide6.QtCore import Qt, QFileSystemWatcher, QMimeData, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray, QVariantAnimation
 from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QFont, QImageReader, QDesktopServices, QPixmapCache, QImage, QPainterPath, QKeySequence, QShortcut, QAction, QCursor, QDrag
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QLabel,QPushButton,QToolButton,QMenu,
     QLineEdit,QPlainTextEdit,QComboBox,QListWidget,QListWidgetItem,QAbstractItemView,QStackedWidget,QFrame,QFormLayout,
@@ -18,6 +18,8 @@ from .notes_ui import NotesPage
 from .i18n import LANGUAGES, get_language, set_language, tr, trf, file_count
 from .linux import Capture, Shortcuts, Headset, kwin_capture
 from .region import RegionSelector
+from .viewer import ImageViewer
+from .motion import Tween
 
 from .design import THEMES, ALIASES, glyph, dot_icon, Backdrop, ThemeCard, Toggle
 
@@ -52,6 +54,7 @@ def tint(color,alpha):
 
 THUMBNAIL_MIN_WIDTH=256
 THUMBNAIL_MAX_WIDTH=480
+INSPECTOR_WIDTH=320
 
 def button(text,callback=None,primary=False):
     b=QPushButton(text); b.setCursor(Qt.PointingHandCursor)
@@ -149,23 +152,32 @@ class AdaptiveGrid(QListWidget):
                 self._press_item=item;self._press_pos=event.position().toPoint();event.accept();return
         super().mousePressEvent(event)
     def wheelEvent(self,event):
+        if event.modifiers()&Qt.ControlModifier:
+            # Ctrl+wheel resizes the cards, like zoom in a file manager.
+            steps=event.angleDelta().y()/120 or event.pixelDelta().y()/60
+            if steps:self.owner.zoom_cards(1 if steps>0 else -1)
+            event.accept();return
+        bar=self.verticalScrollBar()
         delta=event.pixelDelta().y()
         if delta:
-            distance=round(-delta*.65)
-        else:
-            distance=round(-event.angleDelta().y()/120*125)
-        bar=self.verticalScrollBar()
-        start=self.scroll_animation.endValue() if getattr(self,'scroll_animation',None) and self.scroll_animation.state()==QPropertyAnimation.Running else bar.value()
-        animation=QPropertyAnimation(bar,b'value',self);animation.setDuration(150);animation.setStartValue(bar.value())
-        animation.setEndValue(max(bar.minimum(),min(bar.maximum(),start+distance)));animation.setEasingCurve(QEasingCurve.OutCubic)
-        self.scroll_animation=animation;animation.start();event.accept()
+            # Touchpads already send smooth, fast events: follow them directly.
+            if getattr(self,'scroll_animation',None):self.scroll_animation.stop()
+            bar.setValue(bar.value()-round(delta));event.accept();return
+        distance=round(-event.angleDelta().y()/120*125)
+        animation=getattr(self,'scroll_animation',None)
+        if animation is None:
+            animation=self.scroll_animation=Tween(self,170)
+            animation.valueChanged.connect(lambda value:bar.setValue(round(value)))
+        start=animation.endValue() if animation.state()==Tween.Running else bar.value()
+        animation.stop();animation.setStartValue(bar.value())
+        animation.setEndValue(max(bar.minimum(),min(bar.maximum(),start+distance)));animation.start();event.accept()
     def contextMenuEvent(self,event):self.owner.grid_context_menu(event)
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Delete:
             if self.owner.active_view!='trash':self.owner.trash_selected()
             elif self.owner.selected:self.owner.empty_trash(self.owner.selected)
             return
-        if event.key() in (Qt.Key_Return,Qt.Key_Enter):self.owner.open_image();return
+        if event.key() in (Qt.Key_Return,Qt.Key_Enter,Qt.Key_Space):self.owner.open_image();return
         super().keyPressEvent(event)
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -241,182 +253,6 @@ class GalleryBody(QFrame):
         super().__init__();self.overlay=DropOverlay(self)
     def resizeEvent(self,event):
         super().resizeEvent(event);self.overlay.setGeometry(self.rect())
-
-class ViewerCanvas(QWidget):
-    """DPR-aware image canvas with fit, 1:1 zoom and drag panning."""
-    step=Signal(int)
-    changed=Signal()
-    def __init__(self,parent=None):
-        super().__init__(parent);self.setMinimumSize(1,1);self.setFocusPolicy(Qt.NoFocus)
-        self.pixmap=QPixmap();self.fit=True;self.scale=1.0;self.offset=QPointF()
-        self.rendered=QPixmap();self.render_key=None
-        self.dragging=False;self.drag_origin=QPointF();self.drag_offset=QPointF()
-        self.setCursor(Qt.OpenHandCursor)
-    def set_image(self,pixmap):
-        self.pixmap=pixmap;self.fit=True;self.scale=1.0;self.offset=QPointF()
-        self.rendered=QPixmap();self.render_key=None;self.update();self.changed.emit()
-    def fit_scale(self):
-        if self.pixmap.isNull() or self.width()<=0 or self.height()<=0:return 1.0
-        return min(self.width()/self.pixmap.width(),self.height()/self.pixmap.height())
-    def effective_scale(self):
-        return self.fit_scale() if self.fit else self.scale
-    def image_size(self):
-        if self.pixmap.isNull():return QSizeF(0,0)
-        scale=self.effective_scale();return QSizeF(self.pixmap.width()*scale,self.pixmap.height()*scale)
-    def clamp(self):
-        size=self.image_size();limit_x=max(0,(size.width()-self.width())/2);limit_y=max(0,(size.height()-self.height())/2)
-        self.offset.setX(max(-limit_x,min(limit_x,self.offset.x())))
-        self.offset.setY(max(-limit_y,min(limit_y,self.offset.y())))
-    def zoom_to(self,scale,anchor=None):
-        if self.pixmap.isNull():return
-        old=self.effective_scale();new=max(.05,min(8.0,scale))
-        if anchor is None:anchor=QPointF(self.width()/2,self.height()/2)
-        center=QPointF(self.width()/2,self.height()/2)
-        point=(anchor-center-self.offset)/old
-        self.fit=False;self.scale=new;self.offset=anchor-center-point*new
-        self.clamp();self.update();self.changed.emit()
-    def fit_image(self):
-        self.fit=True;self.offset=QPointF();self.update();self.changed.emit()
-    def toggle_zoom(self):
-        if self.fit or self.scale<.999:self.zoom_to(1.0)
-        else:self.fit_image()
-    def render_pixmap(self,size):
-        dpr=self.devicePixelRatioF() or 1.0
-        physical=QSize(max(1,round(size.width()*dpr)),max(1,round(size.height()*dpr)))
-        key=(self.pixmap.cacheKey(),physical.width(),physical.height())
-        if key==self.render_key:return self.rendered
-        if physical.width()<=self.pixmap.width() and physical.height()<=self.pixmap.height():
-            scaled=self.pixmap.scaled(physical,Qt.IgnoreAspectRatio,Qt.SmoothTransformation)
-            scaled.setDevicePixelRatio(dpr);self.rendered=scaled
-        else:
-            self.rendered=self.pixmap
-        self.render_key=key;return self.rendered
-    def paintEvent(self,event):
-        p=QPainter(self);p.fillRect(self.rect(),QColor('#08090e'))
-        if self.pixmap.isNull():
-            p.setPen(QColor('#98a2b8'));p.drawText(self.rect(),Qt.AlignCenter,tr('Файл не найден'));return
-        size=self.image_size()
-        target=QRectF((self.width()-size.width())/2+self.offset.x(),(self.height()-size.height())/2+self.offset.y(),size.width(),size.height())
-        pix=self.render_pixmap(size);p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.drawPixmap(target,pix,QRectF(pix.rect()))
-    def resizeEvent(self,event):
-        super().resizeEvent(event)
-        if self.fit:self.offset=QPointF()
-        else:self.clamp()
-        self.update();self.changed.emit()
-    def mousePressEvent(self,event):
-        if event.button()==Qt.LeftButton and not self.pixmap.isNull():
-            self.dragging=True;self.drag_origin=event.position();self.drag_offset=QPointF(self.offset)
-            self.setCursor(Qt.ClosedHandCursor);event.accept()
-    def mouseMoveEvent(self,event):
-        if self.dragging:
-            self.offset=self.drag_offset+(event.position()-self.drag_origin);self.clamp();self.update();event.accept()
-    def mouseReleaseEvent(self,event):
-        if event.button()==Qt.LeftButton:
-            self.dragging=False;self.setCursor(Qt.OpenHandCursor);event.accept()
-    def mouseDoubleClickEvent(self,event):
-        if event.button()==Qt.LeftButton:self.toggle_zoom();event.accept()
-    def wheelEvent(self,event):
-        delta=event.angleDelta().y()
-        if not delta:return
-        if event.modifiers() & Qt.ControlModifier:
-            self.zoom_to(self.effective_scale()*(1.25 if delta>0 else .8),event.position())
-        else:self.step.emit(-1 if delta>0 else 1)
-        event.accept()
-
-class FullscreenImage(QDialog):
-    def __init__(self,paths,index=0,parent=None,ids=None,can_trash=False):
-        super().__init__(parent);self.paths=list(paths);self.ids=list(ids) if ids else [];self.index=index;self.owner=parent;self.setWindowTitle(tr('Просмотр снимка'))
-        self.can_trash=bool(can_trash and self.ids);self.trashed=[];self.changed_library=False
-        self.setStyleSheet('QDialog{background:#08090e} QLabel{color:#f5f3ff}')
-        layout=QVBoxLayout(self);layout.setContentsMargins(18,14,18,14);layout.setSpacing(9)
-        self.canvas=ViewerCanvas();layout.addWidget(self.canvas,1)
-        footer=QHBoxLayout();footer.addStretch()
-        self.caption=QLabel();self.caption.setAlignment(Qt.AlignCenter)
-        self.caption.setStyleSheet('background:rgba(22,25,36,215);padding:9px 18px;border-radius:10px;font-size:13px')
-        footer.addWidget(self.caption);footer.addStretch();layout.addLayout(footer)
-        controls=QHBoxLayout();controls.setSpacing(6)
-        self.zoom_label=QLabel();self.zoom_label.setStyleSheet('color:#98a2b8;font-size:12px;min-width:52px')
-        controls.addWidget(self.tool(tr('Вписать'),tr('Вписать изображение (0)'),self.canvas.fit_image))
-        controls.addWidget(self.tool('1:1',tr('Оригинальный размер (1)'),lambda:self.canvas.zoom_to(1.0)))
-        controls.addWidget(self.tool('−',tr('Уменьшить'),lambda:self.zoom(.8)))
-        controls.addWidget(self.tool('+',tr('Увеличить'),lambda:self.zoom(1.25)))
-        controls.addWidget(self.zoom_label);controls.addStretch()
-        controls.addWidget(self.tool(tr('Копировать'),tr('Копировать изображение'),self.copy))
-        controls.addWidget(self.tool(tr('Редактировать'),tr('Редактировать копию'),self.edit_current))
-        controls.addWidget(self.tool(tr('Открыть'),tr('Открыть внешним просмотрщиком'),self.open_external))
-        layout.addLayout(controls)
-        self.hint=QLabel();self.hint.setAlignment(Qt.AlignCenter)
-        self.hint.setStyleSheet('color:#98a2b8;font-size:12px');layout.addWidget(self.hint)
-        self.hint_text=tr('← → навигация · Ctrl+колесо масштаб · 0 вписать · 1 оригинал · Esc закрыть')
-        if self.ids:self.hint_text+=tr(' · F избранное · C копировать')+(tr(' · Del в корзину') if self.can_trash else '')
-        self.hint.setText(self.hint_text)
-        self.canvas.step.connect(self.step);self.canvas.changed.connect(self.update_status)
-        self.show_image()
-    def tool(self,text,tip,callback):
-        b=QPushButton(text);b.setFixedHeight(28);b.setCursor(Qt.PointingHandCursor);b.setFocusPolicy(Qt.NoFocus);b.setToolTip(tip);b.clicked.connect(callback)
-        b.setStyleSheet('QPushButton{background:rgba(30,34,48,190);border:1px solid rgba(80,90,120,160);border-radius:8px;padding:3px 10px;color:#dce2f2}QPushButton:hover{background:rgba(50,56,80,220)}')
-        return b
-    def zoom(self,factor):self.canvas.zoom_to(self.canvas.effective_scale()*factor)
-    def update_status(self):
-        percent=round(self.canvas.effective_scale()*100)
-        self.zoom_label.setText(f'{percent}%')
-    def show_image(self):
-        path=self.paths[self.index];pix=load_pixmap(path)
-        self.canvas.set_image(pix)
-        star=''
-        if self.ids and self.owner:
-            row=self.owner.library.get(self.ids[self.index])
-            if row and row.get('favorite'):star='★  '
-        self.caption.setText(f'{star}{self.index+1} / {len(self.paths)}    ·    {Path(path).name}')
-        self.update_status()
-    def flash(self,text):
-        self.hint.setText(tr(text));QTimer.singleShot(1400,lambda:self.hint.setText(self.hint_text))
-    def toggle_favorite(self):
-        if not self.ids or not self.owner:return
-        row=self.owner.library.get(self.ids[self.index])
-        if not row:return
-        value=0 if row.get('favorite') else 1
-        self.owner.library.update(row['id'],favorite=value);self.changed_library=True
-        self.flash('Добавлено в избранное' if value else 'Убрано из избранного');self.show_image()
-    def trash_current(self):
-        if not self.can_trash or not self.paths:return
-        item_id=self.ids.pop(self.index);self.paths.pop(self.index)
-        self.owner.library.trash([item_id]);self.trashed.append(item_id);self.changed_library=True
-        if not self.paths:self.accept();return
-        self.index%=len(self.paths);self.show_image();self.flash('Перемещено в корзину')
-    def step(self,delta):
-        if not self.paths:return
-        self.index=(self.index+delta)%len(self.paths);self.show_image()
-    def copy(self):
-        if self.canvas.pixmap.isNull():return
-        QApplication.clipboard().setImage(self.canvas.pixmap.toImage())
-        self.flash('Изображение в буфере обмена')
-    def edit_current(self):
-        if not self.paths:return
-        path=self.paths[self.index]
-        self.accept()
-        if self.owner:self.owner.edit_path(path)
-    def open_external(self):
-        if self.paths:QDesktopServices.openUrl(QUrl.fromLocalFile(self.paths[self.index]))
-    def wheelEvent(self,event):
-        delta=event.angleDelta().y()
-        if delta:self.step(-1 if delta>0 else 1)
-        event.accept()
-    def keyPressEvent(self,event):
-        key=event.key()
-        if key==Qt.Key_Escape:self.close()
-        elif key in (Qt.Key_Right,Qt.Key_Down):self.step(1)
-        elif key in (Qt.Key_Left,Qt.Key_Up):self.step(-1)
-        elif key in (Qt.Key_Plus,Qt.Key_Equal):self.zoom(1.25)
-        elif key==Qt.Key_Minus:self.zoom(.8)
-        elif key==Qt.Key_0:self.canvas.fit_image()
-        elif key==Qt.Key_1:self.canvas.zoom_to(1.0)
-        elif key==Qt.Key_Space:self.canvas.toggle_zoom()
-        elif key==Qt.Key_Delete:self.trash_current()
-        elif key==Qt.Key_F and not event.modifiers():self.toggle_favorite()
-        elif key==Qt.Key_C and event.modifiers() in (Qt.NoModifier,Qt.ControlModifier):self.copy()
-        else:super().keyPressEvent(event)
 
 class NavItem(QPushButton):
     """Sidebar entry whose counter is right-aligned instead of glued to the label."""
@@ -511,7 +347,7 @@ class Window(QMainWindow):
         self.active_tag='';self.active_tag_name='';self._tags_dirty=False;self.storage_active=False;self.ocr_indexing=False
         self.active_collection='';self.collection_buttons={};self.collection_colors={};self.collection_names={}
         self.select_mode=False
-        self.icon_buttons=[];self.nav_buttons={};self.view_buttons={};self.nav_icon_items=[];self.theme_cards={}
+        self.icon_buttons=[];self.nav_buttons={};self.view_buttons={};self.nav_icon_items=[];self.theme_cards={};self.chip_icons=[]
         self.tray=None;self.tray_available=False
         self.thumbnail_pool=QThreadPool(self);self.thumbnail_pool.setMaxThreadCount(max(2,min(4,(os.cpu_count() or 2)//2)));self.thumbnail_pending=set();self.thumbnail_tasks=set();self._closing_thumbnails=False;self.thumbnail_failures=set();self.thumbnail_meta={}
         # Thumbnails only need to cover the largest card at the configured tile
@@ -519,11 +355,13 @@ class Window(QMainWindow):
         # physical size follows the screen scale so HiDPI stays sharp.
         screen=QApplication.primaryScreen()
         self.device_pixel_ratio=max(1.0,screen.devicePixelRatio() if screen else 1.0)
-        width=max(THUMBNAIL_MIN_WIDTH,min(THUMBNAIL_MAX_WIDTH,int(self.config.get('tile_size',255))))
+        # Thumbnails are made for the largest card size, so Ctrl+wheel zoom
+        # and wide windows stay sharp.
+        width=THUMBNAIL_MAX_WIDTH
         physical_width=round(width*self.device_pixel_ratio)
         physical_height=round(width*.625*self.device_pixel_ratio)
         self.thumbnail_size=QSize(physical_width,physical_height)
-        self.thumbnail_version=f'{physical_width}x{physical_height}-3'
+        self.thumbnail_version=f'{physical_width}x{physical_height}-4'
         self.scaled_thumbnails=OrderedDict()
         self.card_font=QFont(self.font());self.card_font.setPixelSize(12);self.card_font.setWeight(QFont.Medium)
         self.card_meta_font=QFont(self.font());self.card_meta_font.setPixelSize(11)
@@ -533,19 +371,19 @@ class Window(QMainWindow):
         if services and self.config.get('window_geometry'):
             try:self.restoreGeometry(QByteArray.fromBase64(self.config.get('window_geometry').encode()))
             except Exception:pass
-        QPixmapCache.setCacheLimit(32*1024)
+        QPixmapCache.setCacheLimit(128*1024)
         self.prepare_thumbnail_cache()
         self.capture=Capture(config,library);self.capture.finished.connect(self.captured);self.capture.error.connect(self.notice);self.region_selector=None
         self.root=Backdrop(self);self.setCentralWidget(self.root);layout=QHBoxLayout(self.root);layout.setContentsMargins(16,16,24,16);layout.setSpacing(26)
         rail=QFrame();rail.setObjectName('rail');rail.setFixedWidth(70);nav=QVBoxLayout(rail);nav.setContentsMargins(10,18,10,14);nav.setSpacing(12)
-        nav.addWidget(self.icon_button('camera',tr('Сохранить экран'),lambda:self.take('capture'),48,'hero'));nav.addSpacing(26)
+        self.rail_logo=QLabel();self.rail_logo.setAlignment(Qt.AlignCenter);self.rail_logo.setFixedSize(48,48);self.rail_logo.setPixmap(icon(40).pixmap(40,40));self.rail_logo.setToolTip('FrameDock');nav.addWidget(self.rail_logo);nav.addSpacing(22)
         for key,name,g in [('gallery','Снимки','grid'),('notes','Заметки','note')]:
             b=self.icon_button(g,tr(name),lambda checked=False,k=key:self.show_page(k),48,'railButton');b.setCheckable(True);nav.addWidget(b);self.nav_buttons[key]=b
         nav.addStretch()
         b=self.icon_button('settings',tr('Настройки'),lambda:self.show_page('settings'),48,'railButton');b.setCheckable(True);self.nav_buttons['settings']=b;nav.addWidget(b)
         layout.addWidget(rail)
         self.stack=QStackedWidget();layout.addWidget(self.stack,1);self.pages={}
-        self.make_gallery();self.make_notes();self.make_headset();self.make_themes();self.make_settings()
+        self.make_gallery();self.make_notes();self.make_settings()
         self.rebuild_collection_buttons()
         self.toast_box=QFrame(self.root);self.toast_box.setObjectName('toast');toast_layout=QHBoxLayout(self.toast_box);toast_layout.setContentsMargins(20,10,12,10);toast_layout.setSpacing(12)
         self.toast=QLabel();self.toast.setObjectName('toastText');self.toast.setWordWrap(True);self.toast.setAlignment(Qt.AlignCenter);toast_layout.addWidget(self.toast,1)
@@ -572,6 +410,9 @@ class Window(QMainWindow):
             self.shortcuts=Shortcuts(config);self.shortcuts.activated.connect(self.take);self.shortcuts.status.connect(self.shortcut_state)
             QTimer.singleShot(200,self.shortcuts.register)
         QApplication.styleHints().colorSchemeChanged.connect(lambda _:self.apply_theme() if self.config.get('theme')=='system' else None)
+    def chip(self,icon,text,callback,checkable=False):
+        b=QPushButton(text);b.setObjectName('chip');b.setCheckable(checkable);b.setCursor(Qt.PointingHandCursor);b.setIconSize(QSize(15,15))
+        b.clicked.connect(callback);self.chip_icons.append((b,icon));return b
     def icon_button(self,name,tooltip,callback,size=38,kind='iconButton'):
         b=QToolButton();b.setObjectName(kind);b.setFixedSize(size,size);b.setIconSize(QSize(22,22));b.setToolTip(tooltip);b.setAccessibleName(tooltip);b.setCursor(Qt.PointingHandCursor)
         b.setIcon(glyph(name));b.clicked.connect(callback);self.icon_buttons.append((b,name));return b
@@ -655,6 +496,17 @@ class Window(QMainWindow):
         QPushButton#filter:checked {{ color:{c['accent']}; background:{c['soft']}; border-color:transparent; font-weight:600; }}
         QPushButton#disclosure {{ background:transparent; border:0; padding:4px 0; font-weight:600; text-align:left; }}
         QPushButton#disclosure:hover {{ color:{c['accent']}; background:transparent; }}
+        QLabel#viewTitle {{ font-size:22px; font-weight:650; }}
+        QLabel#groupTitle {{ color:{c['muted']}; font-size:12px; font-weight:600; padding:8px 4px 2px 4px; }}
+        QLabel#rowTitle {{ font-size:14px; font-weight:500; }}
+        QLabel#viewCount {{ color:{c['muted']}; font-size:14px; font-weight:500; }}
+        QLineEdit#gallerySearch {{ padding:8px 12px; border-radius:11px; }}
+        QPushButton#chip {{ background:transparent; color:{c['muted']}; border:1px solid {c['line_soft']}; border-radius:10px; padding:7px 12px 7px 10px; font-size:13px; font-weight:500; }}
+        QPushButton#chip:hover {{ color:{c['text']}; background:{c['input']}; border-color:{c['line']}; }}
+        QPushButton#chip:checked {{ color:{c['accent']}; background:{c['soft']}; border-color:transparent; font-weight:600; }}
+        QToolButton#moreButton {{ padding:0; background:transparent; border:1px solid {c['line']}; border-radius:11px; }}
+        QToolButton#moreButton:hover {{ background:{c['input']}; }}
+        QToolButton#moreButton::menu-indicator {{ image:none; width:0; }}
         QPushButton#link {{ background:transparent; border:0; color:{c['accent']}; padding:6px 8px; }}
         QPushButton#link:hover {{ background:{c['soft']}; }}
         QPushButton#link:checked {{ background:{c['soft']}; }}
@@ -712,6 +564,8 @@ class Window(QMainWindow):
         ''')
         self.card_star=glyph('star',c['accent'],16).pixmap(QSize(16,16))
         if getattr(self,'capture_button',None):self.capture_button.setIcon(glyph('camera',c['ink'],18))
+        self.refresh_chip_icons()
+        if getattr(self,'search_icon',None):self.search_icon.setIcon(glyph('search',c['muted']))
         for b,name in self.icon_buttons:
             b.setIcon(glyph(name,c['ink'] if b.objectName()=='hero' else c['accent'] if b.isChecked() else c['muted']))
         if getattr(self,'search_clear',None):self.search_clear.setIcon(glyph('close',c['muted']))
@@ -746,7 +600,12 @@ class Window(QMainWindow):
         except OSError:pass
     def card_size(self):
         width=max(220,self.grid.viewport().width()-8);minimum=self.config.get('tile_size',255)
-        cell=width//max(1,width//minimum)
+        # Columns are counted from the whole gallery width, so opening the
+        # details panel shrinks the cards instead of reshuffling the rows.
+        panel=self.inspector.width()+20 if getattr(self,'inspector',None) is not None and self.inspector.isVisible() else 0
+        columns=max(1,(width+panel)//minimum)
+        while columns>1 and width//columns<170:columns-=1
+        cell=width//columns
         return QSize(cell,int((cell-24)*.625)+58)
     def day_key(self,created):
         return time.strftime('%Y-%m-%d',time.localtime(created))
@@ -758,6 +617,9 @@ class Window(QMainWindow):
         if date==today:return tr('Сегодня')+' · '+text
         if date==today.addDays(-1):return tr('Вчера')+' · '+text
         return text
+    def refresh_chip_icons(self):
+        c=self.colors
+        for b,name in getattr(self,'chip_icons',[]):b.setIcon(glyph(name,c['accent'] if b.isChecked() else c['muted'],15))
     def update_sort_button(self):
         newest=self.config.get('sort_order','newest')=='newest'
         self.sort_button.setText(tr('Сначала новые') if newest else tr('Сначала старые'))
@@ -767,7 +629,7 @@ class Window(QMainWindow):
         self.config.save(sort_order=value);self.update_sort_button();self.last_rendered_filter=None;self.refresh(force=True)
     def update_group_button(self):
         active=bool(self.config.get('group_by_day',True));self.group_button.setChecked(active)
-        self.group_button.setToolTip(tr('Группировать снимки по дням') if active else tr('Показывать снимки без группировки'))
+        self.group_button.setToolTip(tr('Группировать снимки по дням') if active else tr('Показывать снимки без группировки'));self.refresh_chip_icons()
     def toggle_group(self):
         value=not bool(self.config.get('group_by_day',True))
         self.config.save(group_by_day=value);self.update_group_button();self.last_rendered_filter=None;self.refresh(force=True)
@@ -775,7 +637,7 @@ class Window(QMainWindow):
         tag=self.active_tag_name or self.active_tag
         self.tag_button.setText(('#'+tag) if tag else tr('Теги'))
         self.tag_button.setToolTip(trf('Фильтр: #{tag}',tag=tag) if tag else tr('Фильтр по тегам'))
-        self.tag_button.setChecked(bool(tag))
+        self.tag_button.setChecked(bool(tag));self.refresh_chip_icons()
     def show_tag_menu(self):
         menu=QMenu(self);all_action=menu.addAction(tr('Все теги'));all_action.setCheckable(True);all_action.setChecked(not self.active_tag)
         tags=self.library.tags();actions={}
@@ -1143,6 +1005,12 @@ class Window(QMainWindow):
             if box.clickedButton() is not delete:return
             self.library.delete_tag(key);clear_active(key);reload();self.last_rendered_filter=None;self.refresh(force=True);self.update_tag_button()
         rename.clicked.connect(do_rename);remove.clicked.connect(do_remove);tag_list.itemDoubleClicked.connect(lambda _:do_rename());reload();dialog.exec()
+    def zoom_cards(self,direction):
+        size=int(self.config.get('tile_size',255));new=max(170,min(480,size+30*direction))
+        if new==size:return
+        anchor=next(iter(self.grid.selectedItems()),None) or self.grid.itemAt(self.grid.viewport().rect().center())
+        self.config.save(tile_size=new);self.layout_cards()
+        if anchor is not None:self.grid.scrollToItem(anchor,QAbstractItemView.PositionAtCenter)
     def layout_cards(self):
         cell=self.card_size().width()
         if cell!=self.card_cell:
@@ -1191,7 +1059,7 @@ class Window(QMainWindow):
                 key=path+str(stamp[0])+str(stamp[1])
                 directory=self.config.root/'cache'/'thumbnails'
                 digest=hashlib.sha256((key+self.thumbnail_version).encode()).hexdigest()
-                target=directory/(digest+'.png')
+                target=directory/(digest+'.jpg')
             self.thumbnail_meta[path]=(stamp,key,target,now)
         cached=QPixmapCache.find(key)
         if cached:return cached
@@ -1208,7 +1076,7 @@ class Window(QMainWindow):
             if not image.isNull():
                 try:
                     target.parent.mkdir(parents=True,exist_ok=True,mode=0o700);temp=target.with_suffix('.tmp')
-                    if image.save(str(temp),'PNG'):temp.replace(target)
+                    if image.convertToFormat(QImage.Format_RGB32).save(str(temp),'JPEG',90):temp.replace(target)
                 except OSError:pass
             return image
         task=Task(load);self.thumbnail_tasks.add(task)
@@ -1227,13 +1095,10 @@ class Window(QMainWindow):
         return QPixmap()
     def add_page(self,key,page):self.pages[key]=self.stack.addWidget(page)
     def make_gallery(self):
-        page=QWidget();v=QVBoxLayout(page);v.setContentsMargins(0,10,0,0);v.setSpacing(20)
-        header=QHBoxLayout();header.addWidget(label(tr('Снимки'),'title'))
-        header.addStretch()
-        self.select_button=self.icon_button('check',tr('Выбрать несколько'),self.toggle_select_mode);self.select_button.setCheckable(True);header.addWidget(self.select_button)
-        self.reload_button=self.icon_button('refresh',tr('Обновить библиотеку'),self.refresh_library);header.addWidget(self.reload_button)
-        self.storage_button=self.icon_button('storage',tr('Хранилище и дубликаты'),self.show_storage);header.addWidget(self.storage_button)
-        header.addWidget(self.icon_button('folder',tr('Открыть папку'),lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.config.captures)))))
+        page=QWidget();v=QVBoxLayout(page);v.setContentsMargins(0,0,0,0);v.setSpacing(0)
+        # One toolbar: where you are on the left, search in the middle, view
+        # options as quiet chips, then the actions. Rarely used actions live
+        # in the ⋯ menu instead of as unlabeled icons.
         self.capture_menu=QMenu(self)
         self.capture_menu.addAction(tr('Весь экран (F10)'),lambda:self.take('capture'))
         self.capture_menu.addAction(tr('Область (F9)'),lambda:self.take('region'))
@@ -1241,20 +1106,33 @@ class Window(QMainWindow):
         self.capture_menu.addAction(tr('Из буфера (Meta+Shift+V)'),lambda:self.take('clipboard'))
         self.capture_menu.addSeparator()
         self.capture_menu.addAction(tr('Настройки снимков…'),lambda:self.show_page('settings'))
-        capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(164);capture_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon);capture_button.setIconSize(QSize(18,18));self.capture_button=capture_button;capture_button.clicked.connect(lambda checked=False:self.take('capture'));header.addWidget(capture_button);v.addLayout(header)
-        bar=QHBoxLayout();bar.setSpacing(4)
-        self.view_heading=label('','cardtitle');bar.addWidget(self.view_heading);bar.addSpacing(10);bar.addStretch();self.sort_button=button(tr('Сначала новые'),self.toggle_sort);self.sort_button.setObjectName('link');bar.addWidget(self.sort_button)
-        self.group_button=button(tr('По датам'),self.toggle_group);self.group_button.setObjectName('link');self.group_button.setCheckable(True);bar.addWidget(self.group_button)
-        self.tag_button=button(tr('Теги'),self.show_tag_menu);self.tag_button.setObjectName('link');self.tag_button.setCheckable(True);bar.addWidget(self.tag_button)
-        self.empty_trash_button=self.icon_button('trash',tr('Очистить корзину'),self.empty_trash,32);self.empty_trash_button.hide();bar.addWidget(self.empty_trash_button);bar.addSpacing(4)
-        self.update_group_button();self.update_sort_button();self.update_tag_button()
-        self.search=QLineEdit();self.search.setPlaceholderText(tr('Название, текст, теги…'));self.search.setFixedWidth(210);self.search.setClearButtonEnabled(False);self.search.addAction(glyph('search'),QLineEdit.LeadingPosition);self.search.setAccessibleName(tr('Поиск'))
+        capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(150);capture_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon);capture_button.setIconSize(QSize(18,18));self.capture_button=capture_button;capture_button.clicked.connect(lambda checked=False:self.take('capture'))
+        bar=QHBoxLayout();bar.setSpacing(8)
+        heading=QHBoxLayout();heading.setSpacing(8)
+        self.view_heading=label('','viewTitle');heading.addWidget(self.view_heading,0,Qt.AlignBaseline)
+        self.view_count=label('','viewCount');heading.addWidget(self.view_count,0,Qt.AlignBaseline);bar.addLayout(heading);bar.addSpacing(16)
+        self.search=QLineEdit();self.search.setObjectName('gallerySearch');self.search.setPlaceholderText(tr('Название, текст, теги…'));self.search.setMinimumWidth(180);self.search.setMaximumWidth(420);self.search.setClearButtonEnabled(False);self.search_icon=self.search.addAction(glyph('search'),QLineEdit.LeadingPosition);self.search.setAccessibleName(tr('Поиск'))
+        self.search.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
         self.search_clear=QAction(glyph('close'),'',self);self.search_clear.setToolTip(tr('Сбросить поиск'));self.search_clear.triggered.connect(self.search.clear)
         self.search.addAction(self.search_clear,QLineEdit.TrailingPosition);self.search_clear.setVisible(False)
         self.search_timer=QTimer(self);self.search_timer.setSingleShot(True);self.search_timer.setInterval(220);self.search_timer.timeout.connect(self.apply_search)
-        self.search.textChanged.connect(self.search_changed);self.search.returnPressed.connect(self.apply_search);bar.addWidget(self.search)
+        self.search.textChanged.connect(self.search_changed);self.search.returnPressed.connect(self.apply_search);bar.addWidget(self.search,1)
+        bar.addSpacing(4)
+        self.sort_button=self.chip('sort',tr('Сначала новые'),self.toggle_sort);bar.addWidget(self.sort_button)
+        self.group_button=self.chip('calendar',tr('По датам'),self.toggle_group,True);bar.addWidget(self.group_button)
+        self.tag_button=self.chip('tag',tr('Теги'),self.show_tag_menu,True);bar.addWidget(self.tag_button)
+        self.empty_trash_button=self.icon_button('trash',tr('Очистить корзину'),self.empty_trash,36);self.empty_trash_button.hide();bar.addWidget(self.empty_trash_button)
+        self.update_group_button();self.update_sort_button();self.update_tag_button()
+        bar.addSpacing(8)
+        self.select_button=self.icon_button('check',tr('Выбрать несколько'),self.toggle_select_mode,36);self.select_button.setCheckable(True);bar.addWidget(self.select_button)
+        self.more_menu=QMenu(self)
+        self.more_menu.addAction(tr('Обновить библиотеку')+'\tCtrl+R',self.refresh_library)
+        self.more_menu.addAction(tr('Открыть папку со снимками'),lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.config.captures))))
+        self.more_menu.addAction(tr('Хранилище и дубликаты…'),self.show_storage)
+        self.more_button=self.icon_button('more',tr('Ещё'),lambda:None,36);self.more_button.setMenu(self.more_menu);self.more_button.setPopupMode(QToolButton.InstantPopup);self.more_button.setObjectName('moreButton');bar.addWidget(self.more_button)
+        bar.addSpacing(4);bar.addWidget(capture_button)
         content=QHBoxLayout();content.setSpacing(20);content.addWidget(self._make_gallery_nav())
-        right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(0,0,0,0);right_layout.setSpacing(14);right_layout.addLayout(bar)
+        right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(0,2,0,0);right_layout.setSpacing(16);right_layout.addLayout(bar)
         self.gallery_body=GalleryBody();body=QHBoxLayout(self.gallery_body);body.setContentsMargins(0,0,0,0);body.setSpacing(20);self.drop_overlay=self.gallery_body.overlay
         self.grid=AdaptiveGrid(self);self.grid.setViewMode(QListWidget.IconMode);self.grid.setResizeMode(QListWidget.Adjust);self.grid.setMovement(QListWidget.Static)
         self.grid.setSelectionMode(QAbstractItemView.ExtendedSelection);self.grid.setUniformItemSizes(False);self.grid.setMouseTracking(True);self.grid.setSpacing(0);self.grid.setItemDelegate(Cards(self))
@@ -1304,101 +1182,182 @@ class Window(QMainWindow):
         multi_layout.addStretch();self.inspector_stack.addWidget(multi)
         self.inspector_stack.setCurrentIndex(0)
         wrapper=QWidget();wrapper_layout=QVBoxLayout(wrapper);wrapper_layout.setContentsMargins(0,0,0,0);wrapper_layout.addWidget(self.inspector_stack);wrapper_layout.addStretch()
-        self.inspector=QScrollArea();self.inspector.setObjectName('inspector');self.inspector.setWidgetResizable(True);self.inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.inspector.setFixedWidth(320);self.inspector.setWidget(wrapper);self.inspector.hide();body.addWidget(self.inspector)
+        self.inspector=QScrollArea();self.inspector.setObjectName('inspector');self.inspector.setWidgetResizable(True);self.inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.inspector.setFixedWidth(INSPECTOR_WIDTH);self.inspector.setWidget(wrapper);self.inspector.hide();body.addWidget(self.inspector)
         right_layout.addWidget(self.gallery_body,1);content.addWidget(right,1);v.addLayout(content,1);self.add_page('gallery',page)
     def make_notes(self):
         self.notes_page=NotesPage(self.config,self)
         self.add_page('notes',self.notes_page)
-    def form_page(self,key,title,subtitle='',back=False):
-        page=QWidget();outer=QVBoxLayout(page);outer.setContentsMargins(0,10,0,0);outer.setSpacing(22)
-        head=QHBoxLayout();head.setSpacing(10)
-        if back:head.addWidget(self.icon_button('back',tr('Назад в настройки'),lambda:self.show_page('settings'),32))
-        head.addWidget(label(title,'title'));head.addStretch();outer.addLayout(head)
-        scroll=QScrollArea();scroll.setWidgetResizable(True);inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(0,0,8,12);layout.setSpacing(18)
-        scroll.setWidget(inner);outer.addWidget(scroll,1);self.add_page(key,page);return layout
-    def section(self,title,parent_layout,hint=''):
-        frame=QFrame();frame.setObjectName('section');v=QVBoxLayout(frame);v.setContentsMargins(24,22,24,24);v.setSpacing(17)
-        head=QVBoxLayout();head.setSpacing(3);head.addWidget(label(title,'cardtitle'))
-        if hint:head.addWidget(label(hint,'sectionhint'))
-        v.addLayout(head);parent_layout.addWidget(frame);return v
-    def make_headset(self):
-        v=self.form_page('headset',tr('Наушники'),back=True);top=self.section('Logitech G435',v)
-        row=QHBoxLayout();row.setSpacing(12);self.headset_status=label(tr('Проверяем…'),'muted');row.addWidget(self.headset_status,1)
-        access=self.icon_button('settings',tr('Настроить системный доступ к G435'),self.setup_device);row.addWidget(access)
-        self.headset_on=Toggle(tr('Управление кнопками'));self.headset_on.setChecked(self.config.get('headset_enabled'));row.addWidget(self.headset_on);top.addLayout(row)
-        controls=self.section(tr('Действия'),v);form=QFormLayout();form.setVerticalSpacing(18);form.setHorizontalSpacing(50);form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        self.up=QComboBox();self.down=QComboBox()
-        for combo,key in [(self.up,'up_action'),(self.down,'down_action')]:
-            for name,value in [('Следующий трек','Next'),('Предыдущий трек','Previous'),('Пауза / продолжить','PlayPause'),('Громкость','Volume'),('Ничего','None')]:combo.addItem(tr(name),value)
-            combo.setCurrentIndex(max(0,combo.findData(self.config.get(key))))
-        form.addRow(tr('Двойное нажатие +'),self.up);form.addRow(tr('Двойное нажатие −'),self.down)
-        self.interval=QSpinBox();self.interval.setRange(150,600);self.interval.setSuffix(tr(' мс'));self.interval.setValue(self.config.get('double_interval'));form.addRow(tr('Интервал'),self.interval)
-        self.step=QSpinBox();self.step.setRange(1,15);self.step.setSuffix(' %');self.step.setValue(self.config.get('volume_step'));form.addRow(tr('Шаг громкости'),self.step)
-        self.player=QComboBox();self.player.setEditable(True);self.player.addItem(tr('Автоматически'),'auto')
-        try:
-            import dbus
-            for n in dbus.SessionBus().list_names():
-                if str(n).startswith('org.mpris.MediaPlayer2.'):self.player.addItem(str(n).split('MediaPlayer2.')[1],str(n))
-        except Exception:pass
-        chosen=self.config.get('player');index=self.player.findData(chosen)
-        if index>=0:self.player.setCurrentIndex(index)
-        elif chosen!='auto':self.player.setEditText(chosen)
-        form.addRow(tr('Плеер'),self.player);controls.addLayout(form)
-        row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Применить'),self.save_headset,True));controls.addLayout(row);v.addStretch()
-    def make_themes(self):
-        v=self.form_page('themes',tr('Темы'),back=True);grid=QGridLayout();grid.setSpacing(18)
-        for i,key in enumerate(THEMES):
-            card=ThemeCard(key,self);card.clicked.connect(lambda checked=False,k=key:self.set_theme(k));grid.addWidget(card,i//3,i%3);self.theme_cards[key]=card
-        v.addLayout(grid)
-        row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Свой акцент'),self.choose_accent));row.addWidget(button(tr('Сбросить акцент'),lambda:(self.config.save(accent_override=''),self.apply_theme())));v.addLayout(row);v.addStretch()
     def set_theme(self,key):self.flush_metadata();self.config.save(theme=key,accent_override='');self.apply_theme()
     def choose_accent(self):
         color=QColorDialog.getColor(QColor(self.colors['accent']),self,tr('Акцент'))
         if color.isValid():self.config.save(accent_override=color.name());self.apply_theme()
+    # ------------------------------------------------------------ settings
+    # Settings are grouped into categories on the left. Every control applies
+    # immediately; there are no Save buttons to forget.
+    SETTINGS_SECTIONS=[('general','Основные','camera'),('appearance','Оформление','palette'),('backups','Резервные копии','storage'),('headset','Наушники','headset'),('advanced','Дополнительно','settings')]
+    def settings_group(self,parent,title=''):
+        if title:
+            heading=label(title,'groupTitle');parent.addWidget(heading)
+        frame=QFrame();frame.setObjectName('section');layout=QVBoxLayout(frame);layout.setContentsMargins(20,6,20,6);layout.setSpacing(0)
+        parent.addWidget(frame);parent.addSpacing(10);frame.rows=0;frame.body=layout;return frame
+    def setting_row(self,group,title,hint='',control=None,wide=False):
+        if group.rows:
+            divider=QFrame();divider.setObjectName('divider');divider.setFixedHeight(1);group.body.addWidget(divider)
+        group.rows+=1
+        row=QWidget();outer=QVBoxLayout(row) if wide else QHBoxLayout(row);outer.setContentsMargins(0,14,0,14);outer.setSpacing(10 if wide else 24)
+        text=QVBoxLayout();text.setSpacing(3);text.addWidget(label(title,'rowTitle'))
+        if hint:
+            note=label(hint,'sectionhint');note.setWordWrap(True);text.addWidget(note)
+        outer.addLayout(text,0 if wide else 1)
+        if control is not None:
+            if isinstance(control,QLayout):outer.addLayout(control)
+            else:outer.addWidget(control,0,Qt.AlignVCenter if not wide else Qt.Alignment())
+        group.body.addWidget(row);return row
+    def settings_page(self,key,title,hint=''):
+        scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner=QWidget();layout=QVBoxLayout(inner);layout.setContentsMargins(4,2,14,24);layout.setSpacing(8)
+        layout.addWidget(label(title,'viewTitle'))
+        if hint:
+            note=label(hint,'sectionhint');note.setWordWrap(True);layout.addWidget(note)
+        layout.addSpacing(10);scroll.setWidget(inner)
+        self.settings_stack.addWidget(scroll);self.settings_pages[key]=scroll;return layout
+    def combo(self,items,current,callback):
+        box=QComboBox();box.setMinimumWidth(240)
+        for text,value in items:box.addItem(tr(text),value)
+        box.setCurrentIndex(max(0,box.findData(current)));box.currentIndexChanged.connect(lambda *_:callback());return box
     def make_settings(self):
-        v=self.form_page('settings',tr('Настройки'));capture=self.section(tr('Снимки'),v,tr('Где хранятся снимки и как они создаются.'));form=QFormLayout();form.setVerticalSpacing(17);form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        row=QHBoxLayout();self.folder=QLineEdit(self.config.get('capture_dir'));row.addWidget(self.folder);row.addWidget(self.icon_button('folder',tr('Выбрать папку'),self.choose_folder,38));form.addRow(tr('Папка'),row)
-        self.scope=QComboBox()
-        for text,key in [('Весь рабочий стол','fullscreen'),('Текущий монитор','current'),('Активное окно','activewindow')]:self.scope.addItem(tr(text),key)
-        self.scope.setCurrentIndex(max(0,self.scope.findData(self.config.get('capture_scope'))));form.addRow(tr('Захват'),self.scope);capture.addLayout(form)
-        capture.addWidget(label(tr('F10 снимает даже при зажатом Shift, Ctrl или Alt. Meta+Shift+V вставляет изображение из буфера.'),'sectionhint'))
-        self.sound=Toggle(tr('Звук сохранения'));self.sound.setChecked(self.config.get('sound'));capture.addWidget(self.sound)
-        self.capture_notifications=Toggle(tr('Уведомления о снимках'));self.capture_notifications.setChecked(self.config.get('capture_notification'));capture.addWidget(self.capture_notifications)
-        self.autostart=Toggle(tr('Запускать при входе'));self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());capture.addWidget(self.autostart)
-        row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Сохранить'),self.save_settings,True));capture.addLayout(row)
-        backup=self.section(tr('Резервные копии'),v,tr('Полная копия библиотеки по расписанию: база, снимки и заметки. Лучше выбрать другой диск или флешку.'))
-        form=QFormLayout();form.setVerticalSpacing(17);form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        row=QHBoxLayout();self.backup_folder=QLineEdit(self.config.get('backup_dir'));self.backup_folder.setPlaceholderText(tr('Например, /run/media/…/Backup'));row.addWidget(self.backup_folder)
-        row.addWidget(self.icon_button('folder',tr('Выбрать папку'),self.choose_backup_folder,38));form.addRow(tr('Папка'),row)
-        self.backup_interval=QComboBox()
-        for text,days in [('Выключено',0),('Каждый день',1),('Раз в неделю',7),('Раз в месяц',30)]:self.backup_interval.addItem(tr(text),days)
-        self.backup_interval.setCurrentIndex(max(0,self.backup_interval.findData(self.config.get('backup_days'))));form.addRow(tr('Как часто'),self.backup_interval);backup.addLayout(form)
-        self.backup_status=label('','sectionhint');self.backup_status.setWordWrap(True);backup.addWidget(self.backup_status)
-        row=QHBoxLayout();row.addStretch();self.backup_now=button(tr('Сделать сейчас'),lambda:self.check_auto_backup(force=True));row.addWidget(self.backup_now)
-        row.addWidget(button(tr('Сохранить'),self.save_backup_settings,True));backup.addLayout(row)
-        self.backup_running=False;self.backup_warned=False;self.update_backup_status()
-        extras=self.section(tr('Оформление и устройства'),v,tr('Темы и кнопки G435.'))
-        row=QHBoxLayout();row.addWidget(button(tr('Темы и акцент'),lambda:self.show_page('themes')));row.addWidget(button(tr('Наушники G435'),lambda:self.show_page('headset')));row.addStretch();extras.addLayout(row)
-        other=self.section(tr('Приложение'),v,tr('Горячие клавиши и обновления.'));row=QHBoxLayout();row.addWidget(button(tr('Горячие клавиши'),lambda:QProcessStart('systemsettings',['kcm_keys'])));row.addWidget(button(tr('Папка на рабочем столе'),self.create_desktop_folder));row.addWidget(button(tr('Перезапустить'),self.restart));row.addStretch();other.addLayout(row)
-        divider=QFrame();divider.setObjectName('divider');divider.setFixedHeight(1);other.addWidget(divider)
-        self.advanced_button=button('▸ '+tr('Дополнительно'),self.toggle_advanced);self.advanced_button.setObjectName('disclosure');other.addWidget(self.advanced_button,0,Qt.AlignLeft)
-        self.advanced_panel=QWidget();adv=QFormLayout(self.advanced_panel);adv.setContentsMargins(0,2,0,0);adv.setVerticalSpacing(12);adv.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        language_row=QHBoxLayout();self.language=QComboBox()
+        page=QWidget();h=QHBoxLayout(page);h.setContentsMargins(0,0,0,0);h.setSpacing(20)
+        nav=QFrame();nav.setObjectName('galleryNav');nav.setFixedWidth(214);nav_layout=QVBoxLayout(nav);nav_layout.setContentsMargins(10,12,10,12);nav_layout.setSpacing(2)
+        nav_layout.addWidget(label(tr('Настройки'),'navSection'))
+        self.settings_stack=QStackedWidget();self.settings_pages={};self.settings_buttons={}
+        for key,title,icon_name in self.SETTINGS_SECTIONS:
+            b=NavItem(self);b.setObjectName('navItem');b.setCheckable(True);b.setCursor(Qt.PointingHandCursor);b.set_entry(tr(title))
+            b.setIcon(glyph(icon_name,self.colors['muted'],16));b.setIconSize(QSize(16,16));self.nav_icon_items.append((b,icon_name))
+            b.clicked.connect(lambda checked=False,k=key:self.show_settings(k));nav_layout.addWidget(b);self.settings_buttons[key]=b
+        nav_layout.addStretch();nav_layout.addWidget(label(f'FrameDock {__version__}','sectionhint'))
+        h.addWidget(nav);h.addWidget(self.settings_stack,1)
+        self.make_general_settings();self.make_appearance_settings();self.make_backup_settings();self.make_headset_settings();self.make_advanced_settings()
+        self.add_page('settings',page);self.show_settings('general')
+    def show_settings(self,key):
+        if key not in self.settings_pages:key='general'
+        self.settings_stack.setCurrentWidget(self.settings_pages[key])
+        for k,b in self.settings_buttons.items():b.setChecked(k==key)
+        if key=='headset' and hasattr(self,'refresh_players'):self.refresh_players()
+    def make_general_settings(self):
+        v=self.settings_page('general',tr('Основные'),tr('Где хранятся снимки и как они создаются.'))
+        shots=self.settings_group(v,tr('Снимки'))
+        folder=QHBoxLayout();folder.setSpacing(8);self.folder=QLineEdit(self.config.get('capture_dir'));self.folder.editingFinished.connect(self.apply_capture_folder);folder.addWidget(self.folder,1)
+        folder.addWidget(button(tr('Выбрать…'),self.choose_folder))
+        self.setting_row(shots,tr('Папка для снимков'),tr('Новые снимки сохраняются сюда, по подпапкам с датами.'),folder,wide=True)
+        self.scope=self.combo([('Весь рабочий стол','fullscreen'),('Текущий монитор','current'),('Активное окно','activewindow')],self.config.get('capture_scope'),lambda:self.config.save(capture_scope=self.scope.currentData()))
+        self.setting_row(shots,tr('Что снимает F10'),tr('F10 работает даже при зажатом Shift, Ctrl или Alt.'),self.scope)
+        self.sound=Toggle();self.sound.setChecked(self.config.get('sound'));self.sound.toggled.connect(lambda value:self.config.save(sound=bool(value)))
+        self.setting_row(shots,tr('Звук затвора'),tr('Короткий щелчок, когда снимок сохранён.'),self.sound)
+        self.capture_notifications=Toggle();self.capture_notifications.setChecked(self.config.get('capture_notification'));self.capture_notifications.toggled.connect(lambda value:self.config.save(capture_notification=bool(value)))
+        self.setting_row(shots,tr('Уведомление о снимке'),tr('Системное уведомление после каждого снимка.'),self.capture_notifications)
+        start=self.settings_group(v,tr('Запуск'))
+        self.autostart=Toggle();self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());self.autostart.toggled.connect(self.apply_autostart)
+        self.setting_row(start,tr('Запускать при входе'),tr('FrameDock стартует в трее, горячие клавиши работают сразу.'),self.autostart)
+        keys=self.settings_group(v,tr('Горячие клавиши'))
+        self.setting_row(keys,tr('Клавиши снимков'),tr('F10 — весь экран, F9 — область, F8 — с просмотром, Meta+Shift+V — из буфера.'),button(tr('Настроить в KDE'),lambda:QProcessStart('systemsettings',['kcm_keys'])))
+        v.addStretch()
+    def make_appearance_settings(self):
+        v=self.settings_page('appearance',tr('Оформление'),tr('Тема, акцентный цвет и размер карточек.'))
+        v.addWidget(label(tr('Тема'),'groupTitle'))
+        grid=QGridLayout();grid.setSpacing(14)
+        for i,key in enumerate(THEMES):
+            card=ThemeCard(key,self);card.clicked.connect(lambda checked=False,k=key:self.set_theme(k));grid.addWidget(card,i//3,i%3);self.theme_cards[key]=card
+        v.addLayout(grid);v.addSpacing(18)
+        look=self.settings_group(v,tr('Детали'))
+        accent=QHBoxLayout();accent.setSpacing(8);accent.addWidget(button(tr('Свой цвет…'),self.choose_accent));accent.addWidget(button(tr('Как в теме'),lambda:(self.config.save(accent_override=''),self.apply_theme())))
+        self.setting_row(look,tr('Акцентный цвет'),tr('Цвет выделения, кнопок и переключателей.'),accent)
+        self.tile_slider=QSlider(Qt.Horizontal);self.tile_slider.setRange(170,480);self.tile_slider.setSingleStep(10);self.tile_slider.setPageStep(30);self.tile_slider.setFixedWidth(240)
+        self.tile_slider.setValue(int(self.config.get('tile_size',255)));self.tile_slider.valueChanged.connect(self.set_tile_size)
+        self.setting_row(look,tr('Размер карточек'),tr('То же самое делает Ctrl+колесо в галерее.'),self.tile_slider)
+        v.addStretch()
+    def set_tile_size(self,value):
+        value=max(170,min(480,int(value)))
+        if value!=self.config.get('tile_size'):self.config.save(tile_size=value);self.layout_cards()
+    def make_backup_settings(self):
+        v=self.settings_page('backups',tr('Резервные копии'),tr('Полная копия библиотеки по расписанию: база, снимки и заметки. Лучше выбрать другой диск или флешку.'))
+        group=self.settings_group(v,tr('По расписанию'))
+        folder=QHBoxLayout();folder.setSpacing(8);self.backup_folder=QLineEdit(self.config.get('backup_dir'));self.backup_folder.setPlaceholderText(tr('Например, /run/media/…/Backup'))
+        self.backup_folder.editingFinished.connect(lambda:self.save_backup_settings() if self.backup_folder.text().strip()!=self.config.get('backup_dir') else None);folder.addWidget(self.backup_folder,1)
+        folder.addWidget(button(tr('Выбрать…'),self.choose_backup_folder))
+        self.setting_row(group,tr('Папка'),tr('Там хранятся две последние копии FrameDock-full-*.zip; другие файлы не трогаются.'),folder,wide=True)
+        self.backup_interval=self.combo([('Выключено',0),('Каждый день',1),('Раз в неделю',7),('Раз в месяц',30)],self.config.get('backup_days'),self.save_backup_settings)
+        self.setting_row(group,tr('Как часто'),'',self.backup_interval)
+        self.backup_now=button(tr('Сделать сейчас'),lambda:self.check_auto_backup(force=True))
+        status=self.setting_row(group,tr('Состояние'),'',self.backup_now)
+        self.backup_status=label('','sectionhint');self.backup_status.setWordWrap(True);status.layout().itemAt(0).layout().addWidget(self.backup_status)
+        storage=self.settings_group(v,tr('Хранилище'))
+        self.setting_row(storage,tr('Место и дубликаты'),tr('Размер библиотеки, корзины и кэша, поиск одинаковых снимков, ручной полный бэкап и восстановление.'),button(tr('Открыть…'),self.show_storage))
+        self.backup_running=False;self.backup_warned=False;self.update_backup_status();v.addStretch()
+    def make_headset_settings(self):
+        v=self.settings_page('headset',tr('Наушники'),tr('Кнопки Logitech G435: двойное нажатие громкости переключает треки.'))
+        top=self.settings_group(v,'Logitech G435')
+        self.headset_on=Toggle();self.headset_on.setChecked(self.config.get('headset_enabled'));self.headset_on.toggled.connect(lambda *_:self.save_headset())
+        row=self.setting_row(top,tr('Управление кнопками'),'',self.headset_on)
+        self.headset_status=label(tr('Проверяем…'),'sectionhint');row.layout().itemAt(0).layout().addWidget(self.headset_status)
+        self.setting_row(top,tr('Системный доступ'),tr('Один раз разрешить чтение кнопок гарнитуры (нужен пароль администратора).'),button(tr('Настроить…'),self.setup_device))
+        actions=self.settings_group(v,tr('Действия'))
+        names=[('Следующий трек','Next'),('Предыдущий трек','Previous'),('Пауза / продолжить','PlayPause'),('Громкость','Volume'),('Ничего','None')]
+        self.up=self.combo(names,self.config.get('up_action'),self.save_headset);self.setting_row(actions,tr('Двойное нажатие +'),'',self.up)
+        self.down=self.combo(names,self.config.get('down_action'),self.save_headset);self.setting_row(actions,tr('Двойное нажатие −'),'',self.down)
+        self.interval=QSpinBox();self.interval.setRange(150,600);self.interval.setSuffix(tr(' мс'));self.interval.setValue(self.config.get('double_interval'));self.interval.setMinimumWidth(240);self.interval.valueChanged.connect(lambda *_:self.save_headset())
+        self.setting_row(actions,tr('Интервал двойного нажатия'),'',self.interval)
+        self.step=QSpinBox();self.step.setRange(1,15);self.step.setSuffix(' %');self.step.setValue(self.config.get('volume_step'));self.step.setMinimumWidth(240);self.step.valueChanged.connect(lambda *_:self.save_headset())
+        self.setting_row(actions,tr('Шаг громкости'),'',self.step)
+        self.player=QComboBox();self.player.setEditable(True);self.player.setMinimumWidth(240);self.player.addItem(tr('Автоматически'),'auto')
+        chosen=self.config.get('player');index=self.player.findData(chosen)
+        if index>=0:self.player.setCurrentIndex(index)
+        elif chosen!='auto':self.player.setEditText(chosen)
+        self.player.currentIndexChanged.connect(lambda *_:self.save_headset());self.player.lineEdit().editingFinished.connect(self.save_headset)
+        self.setting_row(actions,tr('Плеер'),tr('Какой плеер управляется кнопками.'),self.player)
+        v.addStretch()
+    def refresh_players(self):
+        known={self.player.itemData(i) for i in range(self.player.count())}
+        try:
+            import dbus
+            for n in dbus.SessionBus().list_names():
+                if str(n).startswith('org.mpris.MediaPlayer2.') and str(n) not in known:self.player.addItem(str(n).split('MediaPlayer2.')[1],str(n))
+        except Exception:pass
+    def make_advanced_settings(self):
+        v=self.settings_page('advanced',tr('Дополнительно'),tr('Язык, распознавание текста и служебные действия.'))
+        self.advanced_panel=self.settings_pages['advanced']
+        lang=self.settings_group(v,tr('Язык'))
+        self.language=QComboBox();self.language.setMinimumWidth(240)
         for code,name in LANGUAGES.items():self.language.addItem(name,code)
         self.language.setCurrentIndex(max(0,self.language.findData(self.config.get('language'))))
-        self.language.currentIndexChanged.connect(self.change_language);language_row.addWidget(self.language,1)
-        language_row.addWidget(button(tr('Перезапустить'),self.restart));adv.addRow(tr('Язык'),language_row)
-        self.language_hint=label('','sectionhint');self.language_hint.hide();adv.addRow('',self.language_hint)
-        ocr_row=QHBoxLayout();self.ocr_toggle=Toggle(tr('Распознавать текст на снимках'));self.ocr_toggle.setChecked(self.config.get('ocr_enabled'));self.ocr_toggle.toggled.connect(self.set_ocr_enabled)
-        ocr_row.addWidget(self.ocr_toggle,1);self.ocr_reindex=button(tr('Переиндексировать'),self.reindex_ocr);ocr_row.addWidget(self.ocr_reindex);adv.addRow('',ocr_row)
-        self.ocr_status=label('','sectionhint');self.ocr_status.setWordWrap(True);adv.addRow('',self.ocr_status)
-        self.update_ocr_status()
-        adv.addRow('',label(f'{tr("Версия")} {__version__} · FrameDock','muted'))
-        other.addWidget(self.advanced_panel);self.advanced_panel.hide()
-        v.addStretch()
+        self.language.currentIndexChanged.connect(self.change_language)
+        row=self.setting_row(lang,tr('Язык интерфейса'),tr('Применяется после перезапуска.'),self.language)
+        self.language_hint=label('','sectionhint');self.language_hint.hide();row.layout().itemAt(0).layout().addWidget(self.language_hint)
+        ocr=self.settings_group(v,tr('Распознавание текста'))
+        self.ocr_toggle=Toggle();self.ocr_toggle.setChecked(self.config.get('ocr_enabled'));self.ocr_toggle.toggled.connect(self.set_ocr_enabled)
+        row=self.setting_row(ocr,tr('Искать по тексту на снимках'),tr('Tesseract распознаёт текст локально, ничего не отправляется в сеть.'),self.ocr_toggle)
+        self.ocr_status=label('','sectionhint');self.ocr_status.setWordWrap(True);row.layout().itemAt(0).layout().addWidget(self.ocr_status)
+        self.ocr_reindex=button(tr('Переиндексировать'),self.reindex_ocr)
+        self.setting_row(ocr,tr('Индекс'),tr('Распознать все снимки заново.'),self.ocr_reindex)
+        tools=self.settings_group(v,tr('Служебное'))
+        self.setting_row(tools,tr('Папка на рабочем столе'),tr('~/Desktop/FrameDock со ссылками на снимки и резервные копии.'),button(tr('Создать'),self.create_desktop_folder))
+        self.setting_row(tools,tr('Перезапустить FrameDock'),'',button(tr('Перезапустить'),self.restart))
+        self.update_ocr_status();v.addStretch()
+    def apply_capture_folder(self):
+        text=self.folder.text().strip()
+        if not text or text==self.config.get('capture_dir'):return
+        try:
+            folder=Path(text).expanduser().resolve();folder.mkdir(parents=True,exist_ok=True)
+            if not os.access(folder,os.W_OK):raise OSError()
+            self.config.save(capture_dir=str(folder));self.folder.setText(str(folder));self.watch_captures();self.notice('Папка для снимков изменена')
+        except OSError:
+            self.folder.setText(self.config.get('capture_dir'));self.notice('Нет доступа к папке.',error=True)
+    def apply_autostart(self,enabled):
+        try:
+            from .install import set_autostart
+            set_autostart(bool(enabled))
+        except OSError:self.notice('Не удалось изменить автозапуск.',error=True)
     def toggle_advanced(self):
-        visible=not self.advanced_panel.isVisible();self.advanced_panel.setVisible(visible)
-        self.advanced_button.setText(('▾ ' if visible else '▸ ')+tr('Дополнительно'))
+        self.show_page('settings');self.show_settings('advanced')
     def change_language(self):
         code=self.language.currentData()
         if code==self.config.get('language'):return
@@ -1679,6 +1638,9 @@ class Window(QMainWindow):
         self.search_timer.stop();self.refresh(force=True)
     def show_page(self,key):
         if key=='connections':key='settings'
+        if key in ('themes','headset'):
+            # Former separate pages are now settings categories.
+            self.show_page('settings');self.show_settings('appearance' if key=='themes' else 'headset');return
         self.flush_metadata();self.stack.setCurrentIndex(self.pages[key]);self.setWindowTitle(tr({'gallery':'Снимки','notes':'Заметки','headset':'Наушники','themes':'Темы','settings':'Настройки'}[key]))
         for k,b in self.nav_buttons.items():b.setChecked(k==key)
         self.apply_theme()
@@ -1738,6 +1700,7 @@ class Window(QMainWindow):
         empty_key='collection' if collection_id else self.active_view
         self.empty.update_state(empty_key,self.search.text(),self.active_tag_name or self.active_tag,collection_id,self.active_collection_name())
         self.empty.setVisible(not rows);self.grid.setVisible(bool(rows));self.selection_changed()
+        if getattr(self,'view_count',None) is not None:self.view_count.setText(str(len(rows)) if rows else '')
         QTimer.singleShot(0,lambda value=scroll_value:self.grid.verticalScrollBar().setValue(value))
         counts=self.library.counts()
         self.update_tag_button()
@@ -1771,9 +1734,28 @@ class Window(QMainWindow):
         self._updating_selection=False
         # The details panel only takes space while there is something to show,
         # so the grid gets the full width when nothing is selected.
-        self.inspector.setVisible(bool(rows) or self.select_mode)
+        self.set_inspector_visible(bool(rows) or self.select_mode)
         self.inspector.verticalScrollBar().setValue(0)
         QTimer.singleShot(0,self.layout_cards)
+    def set_inspector_visible(self,visible):
+        """Slide the details panel in or out instead of popping it."""
+        animation=getattr(self,'inspector_animation',None)
+        target=INSPECTOR_WIDTH if visible else 0
+        if animation is not None and animation.state()==Tween.Running and animation.endValue()==target:return
+        shown=not self.inspector.isHidden()
+        if visible==shown and (animation is None or animation.state()!=Tween.Running):return
+        if animation is not None:animation.stop()
+        if not self.isVisible():
+            self.inspector.setFixedWidth(INSPECTOR_WIDTH);self.inspector.setVisible(visible);return
+        if visible and not shown:
+            self.inspector.setFixedWidth(0);self.inspector.show()
+        animation=Tween(self,180)
+        animation.setStartValue(self.inspector.width());animation.setEndValue(target)
+        animation.valueChanged.connect(lambda value:self.inspector.setFixedWidth(int(value)))
+        def done():
+            if target==0:self.inspector.hide()
+            self.inspector.setFixedWidth(INSPECTOR_WIDTH)
+        animation.finished.connect(done);self.inspector_animation=animation;animation.start()
     def metadata_edited(self):
         if self._updating_selection or not self.selected:return
         self._draft_ids=list(self.selected);self.metadata_timer.start(600)
@@ -1994,12 +1976,35 @@ class Window(QMainWindow):
             item_id=row['id']
         elif self.selected:item_id=self.selected[0]
         else:return
+        if getattr(self,'viewer',None) is not None:return
         cards=[self.grid.item(i).data(Qt.UserRole) for i in range(self.grid.count())]
         cards=[row for row in cards if row]
         paths=[row['path'] for row in cards]
         index=next((i for i,row in enumerate(cards) if row['id']==item_id),0)
-        viewer=FullscreenImage(paths,index,self,ids=[row['id'] for row in cards],can_trash=self.active_view!='trash');viewer.showFullScreen();viewer.exec()
+        viewer=ImageViewer(self,paths,index,ids=[row['id'] for row in cards],can_trash=self.active_view!='trash',source_rect=self.card_rect_for(item_id,self.root))
+        self.viewer=viewer;viewer.closed.connect(lambda v=viewer:self.viewer_closed(v));viewer.open()
+        return viewer
+    def card_rect_for(self,item_id,target):
+        """Thumbnail area of a visible card, in *target* coordinates, or None."""
+        if not item_id:return None
+        for i in range(self.grid.count()):
+            item=self.grid.item(i);row=item.data(Qt.UserRole)
+            if row and row['id']==item_id:
+                rect=self.grid.visualItemRect(item)
+                if not rect.intersects(self.grid.viewport().rect()) or not self.grid.isVisible():return None
+                r=QRectF(rect).adjusted(6,6,-6,-6);ir=QRectF(r.x()+7,r.y()+7,r.width()-14,r.height()-48)
+                top_left=self.grid.viewport().mapTo(target,ir.topLeft().toPoint())
+                return QRectF(QPointF(top_left),ir.size())
+        return None
+    def viewer_closed(self,viewer):
+        if getattr(self,'viewer',None) is viewer:self.viewer=None
+        current=viewer.ids[viewer.index] if viewer.ids and viewer.paths else None
         if viewer.changed_library:self.refresh(force=True)
+        # The gallery follows what was viewed last.
+        if current and not self.select_mode:
+            self.select_id(current)
+            for item in self.grid.selectedItems():self.grid.scrollToItem(item,QAbstractItemView.EnsureVisible)
+        self.grid.setFocus(Qt.OtherFocusReason)
         if viewer.trashed:self.offer_undo_trash(viewer.trashed)
     def grid_context_menu(self,event):
         item=self.grid.itemAt(event.pos())
@@ -2070,7 +2075,7 @@ class Window(QMainWindow):
             item_id=self.library.add(target,'crop'); self.show_gallery('all'); self.select_id(item_id); self.notice('Фрагмент сохранён отдельным снимком')
     def choose_backup_folder(self):
         directory=QFileDialog.getExistingDirectory(self,tr('Папка для резервных копий'),self.backup_folder.text() or str(Path.home()))
-        if directory:self.backup_folder.setText(directory)
+        if directory:self.backup_folder.setText(directory);self.save_backup_settings()
     def backup_folder_problem(self,folder):
         """Why *folder* cannot take a backup right now, or '' if it can."""
         if not folder:return tr('Папка не выбрана.')
@@ -2084,15 +2089,20 @@ class Window(QMainWindow):
     def save_backup_settings(self):
         folder=self.backup_folder.text().strip();days=int(self.backup_interval.currentData() or 0)
         if days and self.backup_folder_problem(folder)==tr('Папка не выбрана.'):
-            self.notice('Выбери папку для резервных копий.',error=True);return
+            self.revert_backup_interval();self.notice('Выбери папку для резервных копий.',error=True);return
         if folder:
             path=Path(folder).expanduser().resolve()
             data=Path(self.config.root).resolve();captures=Path(self.config.captures).resolve()
             if path==data or data in path.parents or path==captures or captures in path.parents:
+                self.backup_folder.setText(self.config.get('backup_dir'));self.revert_backup_interval()
                 self.notice('Выбери папку вне каталога FrameDock и папки снимков.',error=True);return
             folder=str(path)
         self.config.save(backup_dir=folder,backup_days=days);self.backup_folder.setText(folder);self.backup_warned=False
-        self.update_backup_status();self.notice('Сохранено')
+        self.update_backup_status()
+    def revert_backup_interval(self):
+        self.backup_interval.blockSignals(True)
+        self.backup_interval.setCurrentIndex(max(0,self.backup_interval.findData(self.config.get('backup_days'))))
+        self.backup_interval.blockSignals(False)
     def update_backup_status(self):
         if not hasattr(self,'backup_status'):return
         folder=self.config.get('backup_dir');days=self.config.get('backup_days')
@@ -2135,11 +2145,10 @@ class Window(QMainWindow):
         task.signals.result.connect(done);task.signals.error.connect(failed);QThreadPool.globalInstance().start(task)
     def choose_folder(self):
         directory=QFileDialog.getExistingDirectory(self,tr('Папка для новых снимков'),self.folder.text())
-        if directory:self.folder.setText(directory)
+        if directory:self.folder.setText(directory);self.apply_capture_folder()
     def save_headset(self):
         player=self.player.currentData() if self.player.currentIndex()>=0 and self.player.currentText()==self.player.itemText(self.player.currentIndex()) else self.player.currentText().strip()
         self.config.save(headset_enabled=self.headset_on.isChecked(),double_interval=self.interval.value(),volume_step=self.step.value(),up_action=self.up.currentData(),down_action=self.down.currentData(),player=player or 'auto')
-        self.notice('Настройки G435 сохранены')
     def setup_device(self):
         script=Path(__file__).parent.parent/'setup-g435.sh'
         if not script.exists():return self.notice('Файл настройки G435 не найден.')
@@ -2204,8 +2213,9 @@ class Window(QMainWindow):
     def new_note_shortcut(self):
         if self.stack.currentIndex()==self.pages.get('notes'):self.notes_page.new_note()
     def hide_toast(self):
-        animation=QPropertyAnimation(self.toast_effect,b'opacity',self);animation.setDuration(150);animation.setStartValue(self.toast_effect.opacity())
-        animation.setEndValue(0.0);animation.setEasingCurve(QEasingCurve.OutCubic)
+        if getattr(self,'toast_show_animation',None):self.toast_show_animation.stop()
+        animation=Tween(self,150);animation.setStartValue(self.toast_effect.opacity());animation.setEndValue(0.0)
+        animation.valueChanged.connect(self.toast_effect.setOpacity)
         animation.finished.connect(lambda:self.toast_box.hide() if self.toast_effect.opacity()<0.05 else None)
         self.toast_callback=None
         self.toast_hide_animation=animation;animation.start()
@@ -2222,18 +2232,10 @@ class Window(QMainWindow):
         x=(self.root.width()-self.toast_box.width())//2;y=self.root.height()-self.toast_box.height()-24
         self.toast_box.move(x,y+8);self.toast_box.show();self.toast_box.raise_()
         self.toast_effect.setOpacity(0.0)
-        fade=QPropertyAnimation(self.toast_effect,b'opacity',self);fade.setDuration(170);fade.setStartValue(0.0);fade.setEndValue(1.0);fade.setEasingCurve(QEasingCurve.OutCubic)
-        slide=QPropertyAnimation(self.toast_box,b'pos',self);slide.setDuration(190);slide.setStartValue(QPoint(x,y+8));slide.setEndValue(QPoint(x,y));slide.setEasingCurve(QEasingCurve.OutCubic)
-        self.toast_animations=(fade,slide);fade.start();slide.start()
+        show=Tween(self,190)
+        show.valueChanged.connect(lambda t,x=x,y=y:(self.toast_effect.setOpacity(t),self.toast_box.move(x,round(y+8*(1-t)))))
+        self.toast_show_animation=show;show.start()
         self.toast_timer.start(7000 if action else 3800)
-    def save_settings(self):
-        try:
-            folder=Path(self.folder.text()).expanduser().resolve();folder.mkdir(parents=True,exist_ok=True)
-            if not os.access(folder,os.W_OK):raise OSError()
-            self.config.save(capture_dir=str(folder),capture_scope=self.scope.currentData(),sound=self.sound.isChecked(),capture_notification=self.capture_notifications.isChecked())
-            from .install import set_autostart
-            set_autostart(self.autostart.isChecked());self.notice('Сохранено')
-        except OSError:self.notice('Нет доступа к папке.')
     def make_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self.tray=None;self.tray_available=False;return

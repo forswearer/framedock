@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.18.0
+Version:        2.19.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
@@ -55,6 +55,14 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Mon Dec 28 2026 FrameDock <framedock@localhost> - 2.19.0-1
+- In-window viewer: the picture grows out of its card, zooms while the
+  left button is held, wheel zooms at the cursor, neighbours preload.
+- Animations run at the display refresh rate instead of 60 fps.
+- One-row toolbar with a More menu; Ctrl+wheel changes card size.
+- Settings split into categories and applied immediately.
+- New hand-drawn icon; sharper 480 px thumbnails.
+
 * Mon Dec 28 2026 FrameDock <framedock@localhost> - 2.18.0-1
 - Scheduled full backups (daily, weekly or monthly) into a folder of your
   choice, ideally another drive; the newest two are kept there.

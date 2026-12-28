@@ -344,7 +344,7 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(pix.isNull())
         self.assertLessEqual(pix.width(),self.window.thumbnail_size.width())
         self.assertLessEqual(pix.height(),self.window.thumbnail_size.height())
-        files=list((self.config.root/'cache'/'thumbnails').glob('*.png'))
+        files=list((self.config.root/'cache'/'thumbnails').glob('*.jpg'))
         self.assertEqual(len(files),1)
         again=self.window.thumbnail(str(path))
         self.assertEqual(again.cacheKey(),pix.cacheKey())
@@ -400,18 +400,103 @@ class WindowTests(unittest.TestCase):
         self.window.toast_action.click();self.app.processEvents()
         self.assertNotEqual(self.lib.get(item_id)['status'],'trash')
         self.assertEqual(self.window.selected,[item_id])
+    def make_images(self,specs):
+        paths=[];ids=[]
+        for name,size,color in specs:
+            image=QImage(*size,QImage.Format_RGB32);image.fill(QColor(color))
+            path=Path(self.temp.name)/name;self.assertTrue(image.save(str(path)));paths.append(str(path));ids.append(self.lib.add(path))
+        return paths,ids
     def test_viewer_shortcuts_trash_and_favorite(self):
-        from framedock.ui import FullscreenImage
-        ids=[];paths=[]
-        for i in range(2):
-            image=QImage(40,30,QImage.Format_RGB32);image.fill(QColor('#335577'))
-            path=Path(self.temp.name)/f'view-{i}.png';image.save(str(path));paths.append(str(path));ids.append(self.lib.add(path))
-        viewer=FullscreenImage(paths,0,self.window,ids=ids,can_trash=True)
+        from framedock.viewer import ImageViewer
+        paths,ids=self.make_images([('view-0.png',(40,30),'#335577'),('view-1.png',(40,30),'#553377')])
+        viewer=ImageViewer(self.window,paths,0,ids=ids,can_trash=True)
         viewer.toggle_favorite();self.assertEqual(self.lib.get(ids[0])['favorite'],1)
-        self.assertIn('★',viewer.caption.text())
+        viewer.update_caption();self.assertIn('★',viewer.caption.text())
         viewer.trash_current()
         self.assertEqual(self.lib.get(ids[0])['status'],'trash');self.assertEqual(viewer.ids,[ids[1]]);self.assertEqual(viewer.trashed,[ids[0]])
-        viewer.close();viewer.deleteLater()
+        viewer.deleteLater();self.app.processEvents()
+    def test_viewer_opens_in_window_and_closes_back(self):
+        paths,ids=self.make_images([('open-0.png',(400,200),'#335577'),('open-1.png',(200,400),'#773355')])
+        self.window.resize(1200,800);self.window.show();self.window.show_gallery('all');self.app.processEvents()
+        self.window.select_id(ids[0]);viewer=self.window.open_image()
+        self.assertIsNotNone(viewer);self.assertIs(viewer.parentWidget(),self.window.root)
+        self.assertEqual(viewer.geometry(),self.window.root.rect())
+        from PySide6.QtTest import QTest
+        QTest.qWait(320);self.assertAlmostEqual(viewer.progress,1.0)
+        self.assertIsNone(self.window.open_image())  # only one viewer at a time
+        QTest.keyClick(viewer,Qt.Key_Right);viewer.wait_loaded()
+        current=viewer.ids[viewer.index]
+        QTest.keyClick(viewer,Qt.Key_Escape);QTest.qWait(300)
+        self.assertIsNone(self.window.viewer)
+        self.assertEqual(self.window.selected,[current])
+        self.window.hide()
+    def test_viewer_zoom_follows_the_cursor_and_is_bounded(self):
+        from framedock.viewer import ImageViewer,MAX_ZOOM
+        from PySide6.QtCore import QPointF
+        paths,ids=self.make_images([('big.png',(3000,2000),'#335577'),('tall.png',(200,400),'#773355')])
+        viewer=ImageViewer(self.window,paths,0,ids=ids);viewer.resize(900,700);viewer.wait_loaded()
+        self.assertTrue(viewer.full);self.assertTrue(viewer.fit)
+        self.assertLess(viewer.fit_scale(),1.0)
+        viewer.zoom_to(1.0,animate=False);self.assertFalse(viewer.fit);self.assertAlmostEqual(viewer.effective_scale(),1.0)
+        viewer.cursor=QPointF(0,0);left=viewer.image_rect()
+        self.assertAlmostEqual(left.x(),0.0);self.assertAlmostEqual(left.y(),0.0)
+        viewer.cursor=QPointF(900,700);right=viewer.image_rect()
+        self.assertAlmostEqual(right.right(),900.0);self.assertAlmostEqual(right.bottom(),700.0)
+        viewer.zoom_to(99,animate=False);self.assertAlmostEqual(viewer.effective_scale(),MAX_ZOOM)
+        viewer.zoom_to(.0001,animate=False);self.assertTrue(viewer.fit)
+        viewer.toggle_zoom();viewer.zoom_anim.setCurrentTime(viewer.zoom_anim.duration());self.app.processEvents()
+        self.assertFalse(viewer.fit);self.assertGreaterEqual(viewer.zoom,1.0)
+        viewer.step(1);self.assertEqual(viewer.index,1);self.assertTrue(viewer.fit)
+        viewer.step(1);self.assertEqual(viewer.index,0)
+        viewer.deleteLater()
+        missing=ImageViewer(self.window,[str(Path(self.temp.name)/'missing.png')],0);missing.wait_loaded()
+        self.assertTrue(missing.pixmap.isNull());missing.deleteLater();self.app.processEvents()
+    def test_viewer_zooms_only_while_the_button_is_held(self):
+        from framedock.viewer import ImageViewer
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        paths,ids=self.make_images([('hold.png',(3000,2000),'#335577')])
+        viewer=ImageViewer(self.window,paths,0,ids=ids);viewer.resize(900,700);viewer.show();viewer.wait_loaded();self.addCleanup(viewer.close)
+        viewer.open_anim.setCurrentTime(1000);viewer.progress=1.0
+        center=viewer.image_rect().center().toPoint()
+        QTest.mousePress(viewer,Qt.LeftButton,Qt.NoModifier,center)
+        viewer.zoom_anim.setCurrentTime(viewer.zoom_anim.duration());self.app.processEvents()
+        self.assertFalse(viewer.fit);self.assertTrue(viewer.holding)
+        # While held, the top-left corner of the window shows the top-left of the picture.
+        # (QTest treats QPoint(0,0) as "the centre", so use the first pixel.)
+        QTest.mouseMove(viewer,QPoint(1,1));self.app.processEvents()
+        held=viewer.image_rect()
+        self.assertLess(abs(held.x()),held.width()*.01);self.assertLess(abs(held.y()),held.height()*.01)
+        QTest.mouseRelease(viewer,Qt.LeftButton,Qt.NoModifier,QPoint(1,1))
+        viewer.zoom_anim.setCurrentTime(viewer.zoom_anim.duration());self.app.processEvents()
+        self.assertTrue(viewer.fit);self.assertFalse(viewer.holding)
+        # Wheel zoom stays, and the picture does not follow a free mouse.
+        viewer.cursor=viewer.image_rect().center();viewer.zoom_to(1.0,animate=False);before=viewer.image_rect()
+        QTest.mouseMove(viewer,QPoint(880,690));self.app.processEvents()
+        self.assertEqual(viewer.image_rect(),before)
+        viewer.deleteLater();self.app.processEvents()
+    def test_tween_reaches_its_end_value(self):
+        from framedock.motion import Tween,frame_interval
+        self.assertLessEqual(frame_interval(),17)
+        tween=Tween(None,60);values=[];done=[]
+        tween.valueChanged.connect(values.append);tween.finished.connect(lambda:done.append(1))
+        tween.setStartValue(0);tween.setEndValue(10);tween.start()
+        from PySide6.QtTest import QTest
+        QTest.qWait(150)
+        self.assertEqual(done,[1]);self.assertAlmostEqual(values[-1],10.0);self.assertEqual(tween.state(),Tween.Stopped)
+    def test_grid_keeps_its_columns_when_the_panel_opens(self):
+        paths,ids=self.make_images([(f'col-{i}.png',(64,40),'#446688') for i in range(6)])
+        self.window.resize(1360,880);self.window.show();self.window.show_gallery('all');self.app.processEvents()
+        width=self.window.grid.viewport().width()-8
+        before=max(1,width//self.window.card_size().width())
+        self.window.select_id(ids[0])
+        from PySide6.QtTest import QTest
+        QTest.qWait(260)
+        self.assertTrue(self.window.inspector.isVisible())
+        width=self.window.grid.viewport().width()-8
+        self.assertEqual(width//self.window.card_size().width(),before)
+        self.window.zoom_cards(1);self.assertEqual(self.config.get('tile_size'),285)
+        self.window.hide()
     def test_cards_drag_out_as_file_urls(self):
         path=Path(self.temp.name)/'share.png';path.write_bytes(b'image');item_id=self.lib.add(path)
         self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
@@ -424,12 +509,15 @@ class WindowTests(unittest.TestCase):
         watched=set(self.window.folder_watcher.directories())
         self.assertIn(str(root),watched);self.assertIn(str(root/'2026-12-28'),watched);self.assertNotIn(str(root/'Импорт'),watched)
     def test_backup_settings_reject_library_folders_and_warn_about_same_drive(self):
-        self.window.backup_folder.setText(str(self.config.root/'backups'));self.window.backup_interval.setCurrentIndex(self.window.backup_interval.findData(7))
-        self.window.save_backup_settings()
-        self.assertEqual(self.config.get('backup_dir'),'')
+        # Choosing a schedule without a folder is refused and the choice reverts.
+        self.window.backup_interval.setCurrentIndex(self.window.backup_interval.findData(7))
+        self.assertEqual(self.config.get('backup_days'),0);self.assertEqual(self.window.backup_interval.currentData(),0)
+        self.window.backup_folder.setText(str(self.config.root/'backups'));self.window.save_backup_settings()
+        self.assertEqual(self.config.get('backup_dir',''),'');self.assertEqual(self.window.backup_folder.text(),'')
         outside=Path(self.temp.name).parent/('fd-backup-'+Path(self.temp.name).name);outside.mkdir()
         try:
             self.window.backup_folder.setText(str(outside));self.window.save_backup_settings()
+            self.window.backup_interval.setCurrentIndex(self.window.backup_interval.findData(7))
             self.assertEqual(self.config.get('backup_dir'),str(outside.resolve()));self.assertEqual(self.config.get('backup_days'),7)
             self.assertIn('same drive',self.window.backup_status.text())
         finally:outside.rmdir()
@@ -453,40 +541,6 @@ class LanguageTests(unittest.TestCase):
         if getattr(self,'window',None):
             self.window.timer.stop();self.window.close();self.window.deleteLater();self.app.processEvents()
         self.temp.cleanup()
-    def test_viewer_fits_and_zooms_with_bounded_panning_and_wrapping(self):
-        from framedock.ui import FullscreenImage
-        from PySide6.QtCore import QPointF
-        self.window=Window(self.config,self.lib,services=False)
-        paths=[]
-        for name,size,color in [('wide.png',(400,200),'#335577'),('tall.png',(200,400),'#773355')]:
-            image=QImage(*size,QImage.Format_RGB32);image.fill(QColor(color))
-            path=Path(self.temp.name)/name;self.assertTrue(image.save(str(path)));paths.append(str(path))
-        viewer=FullscreenImage(paths,0,self.window);viewer.resize(900,700);viewer.show();self.app.processEvents()
-        canvas=viewer.canvas;self.assertTrue(canvas.fit)
-        self.assertAlmostEqual(canvas.effective_scale(),canvas.fit_scale(),places=6)
-        self.assertGreater(canvas.fit_scale(),0)
-        viewer.step(1);self.assertEqual(viewer.index,1);self.assertEqual(canvas.pixmap.width(),200)
-        viewer.step(1);self.assertEqual(viewer.index,0)
-        viewer.step(-1);self.assertEqual(viewer.index,1)
-        from PySide6.QtTest import QTest
-        QTest.keyClick(viewer,Qt.Key_Right);self.assertEqual(viewer.index,0)
-        QTest.keyClick(viewer,Qt.Key_1);self.assertFalse(canvas.fit);self.assertAlmostEqual(canvas.effective_scale(),1.0)
-        QTest.keyClick(viewer,Qt.Key_0);self.assertTrue(canvas.fit)
-        canvas.zoom_to(1.0);self.assertFalse(canvas.fit);self.assertAlmostEqual(canvas.effective_scale(),1.0)
-        canvas.zoom_to(99);self.assertAlmostEqual(canvas.effective_scale(),8.0)
-        canvas.zoom_to(.0001);self.assertAlmostEqual(canvas.effective_scale(),.05)
-        canvas.zoom_to(1.0);canvas.offset=QPointF(10000,10000);canvas.clamp()
-        size=canvas.image_size()
-        self.assertLessEqual(abs(canvas.offset.x()),max(0,(size.width()-canvas.width())/2)+.01)
-        self.assertLessEqual(abs(canvas.offset.y()),max(0,(size.height()-canvas.height())/2)+.01)
-        viewer.canvas.toggle_zoom();self.assertTrue(canvas.fit)
-        viewer.canvas.toggle_zoom();self.assertFalse(canvas.fit);self.assertAlmostEqual(canvas.effective_scale(),1.0)
-        viewer.close();viewer.deleteLater();self.app.processEvents()
-        missing=FullscreenImage([str(Path(self.temp.name)/'missing.png')],0,self.window)
-        missing.resize(600,400);missing.show();self.app.processEvents()
-        self.assertTrue(missing.canvas.pixmap.isNull())
-        missing.close();missing.deleteLater();self.app.processEvents()
-
     def test_language_is_saved_and_applied_after_restart(self):
         self.config.save(language='ru');self.window=Window(self.config,self.lib,services=False)
         self.assertEqual(self.window.windowTitle(),'Снимки')
