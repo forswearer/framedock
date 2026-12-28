@@ -14,6 +14,28 @@ _language = DEFAULT_LANGUAGE
 
 # Russian source string -> English text.
 EN = {
+    # Scheduled backups.
+    'Полная копия библиотеки по расписанию: база, снимки и заметки. Лучше выбрать другой диск или флешку.': 'Scheduled full copy of the library: database, screenshots and notes. Another drive or a USB stick is best.',
+    'Например, /run/media/…/Backup': 'For example, /run/media/…/Backup',
+    'Как часто': 'How often',
+    'Каждый день': 'Every day',
+    'Раз в неделю': 'Every week',
+    'Раз в месяц': 'Every month',
+    'Сделать сейчас': 'Back up now',
+    'Папка для резервных копий': 'Backup folder',
+    'Папка не выбрана.': 'No folder selected.',
+    'Папка недоступна — подключи диск.': 'Folder is unavailable — connect the drive.',
+    'Выбери папку для резервных копий.': 'Choose a folder for backups.',
+    'Выбери папку вне каталога FrameDock и папки снимков.': 'Choose a folder outside the FrameDock data and capture folders.',
+    'Идёт резервное копирование…': 'Backing up…',
+    'Последняя копия: {date}': 'Last backup: {date}',
+    'Копий по расписанию ещё не было.': 'No scheduled backups yet.',
+    'Эта папка на том же диске, что и снимки: при поломке диска пропадёт и копия.': 'This folder is on the same drive as the screenshots: if the drive fails, the backup is lost too.',
+    'Расписание выключено.': 'Schedule is off.',
+    'Резервная копия не сделана': 'Backup not made',
+    'Резервная копия готова': 'Backup complete',
+    '{count} снимков · {size}': '{count} screenshots · {size}',
+    'Резервная копия не сделана: {error}': 'Backup not made: {error}',
     # Undo, viewer shortcuts.
     'Перемещено в корзину: {count}': 'Moved to Trash: {count}',
     'Перемещено в корзину': 'Moved to Trash',

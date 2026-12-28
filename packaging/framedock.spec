@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.17.1
+Version:        2.18.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
@@ -55,6 +55,12 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Mon Dec 28 2026 FrameDock <framedock@localhost> - 2.18.0-1
+- Scheduled full backups (daily, weekly or monthly) into a folder of your
+  choice, ideally another drive; the newest two are kept there.
+- Warn when the backup folder is missing or on the same drive as the
+  screenshots.
+
 * Mon Dec 28 2026 FrameDock <framedock@localhost> - 2.17.1-1
 - Drag screenshots out of the gallery into other apps (always as a copy).
 - Offer Undo after moving screenshots to Trash.

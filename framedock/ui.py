@@ -565,6 +565,9 @@ class Window(QMainWindow):
             self.folder_watcher.directoryChanged.connect(lambda _:self.watch_debounce.start());self.watch_debounce.timeout.connect(self.scan_folder);self.watch_captures()
             QTimer.singleShot(1500,self.scan_folder);self.make_tray()
             QTimer.singleShot(2800,self.start_ocr_index)
+            # Scheduled full backup: checked shortly after start and then twice an hour.
+            self.backup_timer=QTimer(self);self.backup_timer.timeout.connect(self.check_auto_backup);self.backup_timer.start(30*60*1000)
+            QTimer.singleShot(90*1000,self.check_auto_backup)
             self.headset=Headset(config);self.headset.status.connect(self.headset_state);self.headset.action.connect(self.notice);self.headset.start()
             self.shortcuts=Shortcuts(config);self.shortcuts.activated.connect(self.take);self.shortcuts.status.connect(self.shortcut_state)
             QTimer.singleShot(200,self.shortcuts.register)
@@ -1363,6 +1366,17 @@ class Window(QMainWindow):
         self.capture_notifications=Toggle(tr('Уведомления о снимках'));self.capture_notifications.setChecked(self.config.get('capture_notification'));capture.addWidget(self.capture_notifications)
         self.autostart=Toggle(tr('Запускать при входе'));self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());capture.addWidget(self.autostart)
         row=QHBoxLayout();row.addStretch();row.addWidget(button(tr('Сохранить'),self.save_settings,True));capture.addLayout(row)
+        backup=self.section(tr('Резервные копии'),v,tr('Полная копия библиотеки по расписанию: база, снимки и заметки. Лучше выбрать другой диск или флешку.'))
+        form=QFormLayout();form.setVerticalSpacing(17);form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        row=QHBoxLayout();self.backup_folder=QLineEdit(self.config.get('backup_dir'));self.backup_folder.setPlaceholderText(tr('Например, /run/media/…/Backup'));row.addWidget(self.backup_folder)
+        row.addWidget(self.icon_button('folder',tr('Выбрать папку'),self.choose_backup_folder,38));form.addRow(tr('Папка'),row)
+        self.backup_interval=QComboBox()
+        for text,days in [('Выключено',0),('Каждый день',1),('Раз в неделю',7),('Раз в месяц',30)]:self.backup_interval.addItem(tr(text),days)
+        self.backup_interval.setCurrentIndex(max(0,self.backup_interval.findData(self.config.get('backup_days'))));form.addRow(tr('Как часто'),self.backup_interval);backup.addLayout(form)
+        self.backup_status=label('','sectionhint');self.backup_status.setWordWrap(True);backup.addWidget(self.backup_status)
+        row=QHBoxLayout();row.addStretch();self.backup_now=button(tr('Сделать сейчас'),lambda:self.check_auto_backup(force=True));row.addWidget(self.backup_now)
+        row.addWidget(button(tr('Сохранить'),self.save_backup_settings,True));backup.addLayout(row)
+        self.backup_running=False;self.backup_warned=False;self.update_backup_status()
         extras=self.section(tr('Оформление и устройства'),v,tr('Темы и кнопки G435.'))
         row=QHBoxLayout();row.addWidget(button(tr('Темы и акцент'),lambda:self.show_page('themes')));row.addWidget(button(tr('Наушники G435'),lambda:self.show_page('headset')));row.addStretch();extras.addLayout(row)
         other=self.section(tr('Приложение'),v,tr('Горячие клавиши и обновления.'));row=QHBoxLayout();row.addWidget(button(tr('Горячие клавиши'),lambda:QProcessStart('systemsettings',['kcm_keys'])));row.addWidget(button(tr('Папка на рабочем столе'),self.create_desktop_folder));row.addWidget(button(tr('Перезапустить'),self.restart));row.addStretch();other.addLayout(row)
@@ -2054,6 +2068,71 @@ class Window(QMainWindow):
             target=self.config.captures/(tr('Фрагмент')+'_'+time.strftime('%Y-%m-%d_%H-%M-%S')+'_'+uuid.uuid4().hex[:6]+'.png')
             if not image.save(str(target)):return self.notice('Не удалось сохранить фрагмент.')
             item_id=self.library.add(target,'crop'); self.show_gallery('all'); self.select_id(item_id); self.notice('Фрагмент сохранён отдельным снимком')
+    def choose_backup_folder(self):
+        directory=QFileDialog.getExistingDirectory(self,tr('Папка для резервных копий'),self.backup_folder.text() or str(Path.home()))
+        if directory:self.backup_folder.setText(directory)
+    def backup_folder_problem(self,folder):
+        """Why *folder* cannot take a backup right now, or '' if it can."""
+        if not folder:return tr('Папка не выбрана.')
+        path=Path(folder).expanduser()
+        if not path.is_dir():return tr('Папка недоступна — подключи диск.')
+        if not os.access(path,os.W_OK):return tr('Нет доступа к папке.')
+        return ''
+    def same_drive_as_captures(self,folder):
+        try:return os.stat(Path(folder).expanduser()).st_dev==os.stat(self.config.captures).st_dev
+        except OSError:return False
+    def save_backup_settings(self):
+        folder=self.backup_folder.text().strip();days=int(self.backup_interval.currentData() or 0)
+        if days and self.backup_folder_problem(folder)==tr('Папка не выбрана.'):
+            self.notice('Выбери папку для резервных копий.',error=True);return
+        if folder:
+            path=Path(folder).expanduser().resolve()
+            data=Path(self.config.root).resolve();captures=Path(self.config.captures).resolve()
+            if path==data or data in path.parents or path==captures or captures in path.parents:
+                self.notice('Выбери папку вне каталога FrameDock и папки снимков.',error=True);return
+            folder=str(path)
+        self.config.save(backup_dir=folder,backup_days=days);self.backup_folder.setText(folder);self.backup_warned=False
+        self.update_backup_status();self.notice('Сохранено')
+    def update_backup_status(self):
+        if not hasattr(self,'backup_status'):return
+        folder=self.config.get('backup_dir');days=self.config.get('backup_days')
+        parts=[]
+        try:last=float(self.library.meta('auto_backup_last') or 0)
+        except ValueError:last=0
+        if self.backup_running:parts.append(tr('Идёт резервное копирование…'))
+        elif last:
+            stamp=time.strftime('%d.%m.%Y %H:%M',time.localtime(last));size=''
+            path=Path(self.library.meta('auto_backup_path') or '')
+            try:size=' · '+format_size(path.stat().st_size)
+            except OSError:pass
+            parts.append(trf('Последняя копия: {date}',date=stamp)+size)
+        else:parts.append(tr('Копий по расписанию ещё не было.'))
+        if folder:
+            problem=self.backup_folder_problem(folder)
+            if problem:parts.append(problem)
+            elif self.same_drive_as_captures(folder):parts.append(tr('Эта папка на том же диске, что и снимки: при поломке диска пропадёт и копия.'))
+        if not days:parts.append(tr('Расписание выключено.'))
+        self.backup_status.setText(' '.join(parts))
+        if hasattr(self,'backup_now'):self.backup_now.setEnabled(not self.backup_running and bool(folder))
+    def check_auto_backup(self,force=False):
+        if getattr(self,'backup_running',False) or getattr(self,'closing',False):return
+        folder=self.config.get('backup_dir');days=self.config.get('backup_days')
+        if not force and not self.library.auto_backup_due(folder,days):return
+        problem=self.backup_folder_problem(folder)
+        if problem:
+            if force:self.notice(problem,error=True)
+            elif not self.backup_warned:
+                self.backup_warned=True;self.notify('Резервная копия не сделана',problem)
+            self.update_backup_status();return
+        self.backup_running=True;self.update_backup_status()
+        task=Task(lambda:self.library.auto_backup(folder));self.tasks.add(task)
+        def done(result):
+            self.backup_running=False;self.tasks.discard(task);self.backup_warned=False;self.update_backup_status()
+            self.notify('Резервная копия готова',trf('{count} снимков · {size}',count=result['present'],size=format_size(result['bytes'])))
+        def failed(error):
+            self.backup_running=False;self.tasks.discard(task);self.update_backup_status()
+            self.notice(trf('Резервная копия не сделана: {error}',error=tr(error)),error=True)
+        task.signals.result.connect(done);task.signals.error.connect(failed);QThreadPool.globalInstance().start(task)
     def choose_folder(self):
         directory=QFileDialog.getExistingDirectory(self,tr('Папка для новых снимков'),self.folder.text())
         if directory:self.folder.setText(directory)

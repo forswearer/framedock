@@ -423,6 +423,18 @@ class WindowTests(unittest.TestCase):
         self.window.folder_watcher=QFileSystemWatcher();self.window.watch_captures()
         watched=set(self.window.folder_watcher.directories())
         self.assertIn(str(root),watched);self.assertIn(str(root/'2026-12-28'),watched);self.assertNotIn(str(root/'Импорт'),watched)
+    def test_backup_settings_reject_library_folders_and_warn_about_same_drive(self):
+        self.window.backup_folder.setText(str(self.config.root/'backups'));self.window.backup_interval.setCurrentIndex(self.window.backup_interval.findData(7))
+        self.window.save_backup_settings()
+        self.assertEqual(self.config.get('backup_dir'),'')
+        outside=Path(self.temp.name).parent/('fd-backup-'+Path(self.temp.name).name);outside.mkdir()
+        try:
+            self.window.backup_folder.setText(str(outside));self.window.save_backup_settings()
+            self.assertEqual(self.config.get('backup_dir'),str(outside.resolve()));self.assertEqual(self.config.get('backup_days'),7)
+            self.assertIn('same drive',self.window.backup_status.text())
+        finally:outside.rmdir()
+        self.window.update_backup_status()
+        self.assertIn('unavailable',self.window.backup_status.text())
     def test_thumbnail_cache_version_clears_stale_files(self):
         directory=self.config.root/'cache'/'thumbnails';directory.mkdir(parents=True,exist_ok=True)
         stale=directory/'stale.png';stale.write_bytes(b'old')

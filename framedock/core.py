@@ -18,6 +18,9 @@ TAG_MAX_LENGTH = 32
 TAG_MAX_COUNT = 50
 COLLECTION_MAX_LENGTH = 48
 SNAPSHOT_KEEP = 2
+# Scheduled full backups to a folder the user picks (ideally another drive).
+AUTO_BACKUP_PREFIX = 'FrameDock-full-'
+AUTO_BACKUP_INTERVALS = (0, 1, 7, 30)
 COLLECTION_COLORS = ['#e8b06a', '#5fd0c0', '#8ab4f8', '#f08a8a', '#c49af0', '#a8d08d', '#f2c94c', '#9aa3ad']
 CAPTURE_SCOPES = {'fullscreen', 'current', 'activewindow'}
 SORT_ORDERS = {'newest', 'oldest'}
@@ -30,6 +33,7 @@ DEFAULTS = {
     'capture_dir': str(Path.home() / 'Pictures' / 'FrameDock'),
     'theme': 'studio', 'tile_size':255, 'sort_order':'newest', 'group_by_day': True, 'accent_override':'', 'sound': True, 'capture_notification': False,
     'capture_scope': 'fullscreen', 'headset_enabled': True,
+    'backup_dir': '', 'backup_days': 0,
     'double_interval': 350, 'volume_step': 5, 'player': 'auto',
     'up_action': 'Next', 'down_action': 'Previous',
     'shortcuts': {
@@ -367,6 +371,10 @@ class Config:
         languages = _as_text(data.get('ocr_languages')).replace(',', '+').replace(' ', '')
         data['ocr_languages'] = languages if re.fullmatch(r'[a-z0-9_+]{0,64}', languages) else ''
         data['window_geometry'] = _as_text(data.get('window_geometry'))
+        data['backup_dir'] = _as_text(data.get('backup_dir'))
+        try: backup_days = int(data.get('backup_days', 0))
+        except (TypeError, ValueError): backup_days = 0
+        data['backup_days'] = backup_days if backup_days in AUTO_BACKUP_INTERVALS else 0
         shortcuts = data.get('shortcuts') if isinstance(data.get('shortcuts'), dict) else {}
         legacy = {'capture': 'F10', 'region': 'Shift+F10', 'review': 'Ctrl+F10', 'quick': 'Ctrl+Shift+F10'}
         if '|' in _as_text(shortcuts.get('capture')) or (
@@ -641,6 +649,45 @@ class Library:
         snapshot_bytes, snapshot_files = measure('full-*.zip')
         return {'backup_bytes': total, 'backup_files': count,
                 'snapshot_bytes': snapshot_bytes, 'snapshot_files': snapshot_files}
+    def auto_backup_due(self, folder, days, now=None):
+        """True when a scheduled full backup into *folder* should run now."""
+        if not str(folder or '').strip() or days not in AUTO_BACKUP_INTERVALS or days <= 0:
+            return False
+        try: last = float(self.meta('auto_backup_last') or 0)
+        except ValueError: last = 0
+        # An hour of slack so a daily backup does not drift later every day.
+        return (now or time.time()) - last >= days * 86400 - 3600
+    def auto_backup(self, folder, keep=SNAPSHOT_KEEP, progress=None):
+        """Write a verified full snapshot into *folder* and keep its newest *keep* copies.
+
+        Only archives this feature created (``FrameDock-full-*.zip``) are ever
+        pruned; anything else in the folder is left alone.
+        """
+        folder = Path(folder).expanduser()
+        if not folder.is_dir() or not os.access(folder, os.W_OK):
+            raise FileNotFoundError(str(folder))
+        cutoff = time.time() - 86400
+        for leftover in list(folder.glob('.' + AUTO_BACKUP_PREFIX + '*.part')) + list(folder.glob('framedock-snapshot-*')):
+            try:
+                if leftover.stat().st_mtime < cutoff:
+                    shutil.rmtree(leftover) if leftover.is_dir() else leftover.unlink()
+            except OSError:
+                pass
+        target = folder / (AUTO_BACKUP_PREFIX + time.strftime('%Y-%m-%d') + '.zip')
+        if target.exists():
+            target = folder / (AUTO_BACKUP_PREFIX + time.strftime('%Y-%m-%d-%H%M%S') + '.zip')
+        result = self.snapshot(target, progress)
+        self.set_meta('auto_backup_last', str(time.time()))
+        self.set_meta('auto_backup_path', str(target))
+        removed = []
+        archives = sorted(folder.glob(AUTO_BACKUP_PREFIX + '*.zip'), key=lambda path: path.stat().st_mtime)
+        for old in archives[:-keep] if keep > 0 else []:
+            try:
+                old.unlink(); removed.append(str(old))
+            except OSError:
+                continue
+        result['pruned'] = removed
+        return result
     def prune_snapshots(self, keep=SNAPSHOT_KEEP):
         """Keep only the newest full snapshots in the app's own backups folder.
 

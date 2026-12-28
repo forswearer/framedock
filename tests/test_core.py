@@ -28,6 +28,32 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(all(reopened.get(item)['status']=='inbox' for item in items))
         self.assertEqual(reopened.get(sent)['status'],'sent')
         reopened.trash([sent]); reopened.restore([sent]); self.assertEqual(reopened.get(sent)['status'],'sent')
+    def test_scheduled_backup_writes_to_chosen_folder_and_prunes_only_its_own(self):
+        import os,time,zipfile
+        self.add('keep.png')
+        target=self.root/'external';target.mkdir()
+        foreign=target/'my-other-backup.zip';foreign.write_bytes(b'mine')
+        self.assertFalse(self.db.auto_backup_due(str(target),0))
+        self.assertTrue(self.db.auto_backup_due(str(target),7))
+        old=[]
+        for day in (1,2,3):
+            archive=target/f'FrameDock-full-2026-01-0{day}.zip';archive.write_bytes(b'old')
+            os.utime(archive,(time.time()-day*86400,)*2);old.append(archive)
+        result=self.db.auto_backup(target)
+        made=Path(result['path'])
+        self.assertTrue(made.exists());self.assertEqual(made.parent,target)
+        with zipfile.ZipFile(made) as bundle:self.assertIn('manifest.json',bundle.namelist())
+        remaining=sorted(path.name for path in target.glob('FrameDock-full-*.zip'))
+        self.assertEqual(len(remaining),2);self.assertIn(made.name,remaining);self.assertIn(old[0].name,remaining)
+        self.assertTrue(foreign.exists())
+        self.assertFalse(self.db.auto_backup_due(str(target),7))
+        self.assertTrue(self.db.auto_backup_due(str(target),7,now=time.time()+8*86400))
+        with self.assertRaises(FileNotFoundError):self.db.auto_backup(self.root/'unplugged')
+    def test_backup_settings_are_validated(self):
+        self.config.save(backup_days=5,backup_dir=None)
+        self.assertEqual(self.config.get('backup_days'),0);self.assertEqual(self.config.get('backup_dir'),'')
+        self.config.save(backup_days=7,backup_dir='/mnt/usb')
+        self.assertEqual(Config(self.root).get('backup_days'),7)
     def test_safe_trash_and_restore(self):
         item=self.add(); path=Path(self.db.get(item)['path']); self.db.trash([item]); self.assertTrue(path.exists())
         self.assertEqual(self.db.rows('inbox'),[]); self.db.restore([item]); self.assertEqual(self.db.get(item)['status'],'inbox')
