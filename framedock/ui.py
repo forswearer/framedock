@@ -6,13 +6,13 @@ import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from PySide6.QtCore import Qt, QFileSystemWatcher, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray
-from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QFont, QImageReader, QDesktopServices, QPixmapCache, QImage, QPainterPath, QKeySequence, QShortcut, QAction, QCursor
+from PySide6.QtCore import Qt, QFileSystemWatcher, QMimeData, QSize, QSizeF, QRect, QRectF, QPoint, QPointF, QDate, QDateTime, QLocale, QTimer, QUrl, Signal, QObject, QRunnable, QThreadPool, QPropertyAnimation, QEasingCurve, QByteArray
+from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter, QPen, QFont, QImageReader, QDesktopServices, QPixmapCache, QImage, QPainterPath, QKeySequence, QShortcut, QAction, QCursor, QDrag
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QLabel,QPushButton,QToolButton,QMenu,
     QLineEdit,QPlainTextEdit,QComboBox,QListWidget,QListWidgetItem,QAbstractItemView,QStackedWidget,QFrame,QFormLayout,
     QCheckBox,QSpinBox,QFileDialog,QMessageBox,QDialog,QDialogButtonBox,QLayout,QStyledItemDelegate,QStyle,QSystemTrayIcon,QScrollArea,QRubberBand,QGridLayout,QSlider,QColorDialog,QGraphicsOpacityEffect,QInputDialog,QSizePolicy,QProgressDialog)
 from . import __version__
-from .core import Config, Library, APP_ID, IMAGE_EXT, load_image, clean_tag_names, COLLECTION_COLORS, restore_snapshot
+from .core import Config, Library, APP_ID, IMAGE_EXT, IMPORT_DIRS, load_image, clean_tag_names, COLLECTION_COLORS, restore_snapshot
 from .editor import EditorDialog
 from .notes_ui import NotesPage
 from .i18n import LANGUAGES, get_language, set_language, tr, trf, file_count
@@ -102,7 +102,38 @@ class CropCanvas(QLabel):
         return self.image.copy(QRect(round((self.box.x()-r.x())*sx),round((self.box.y()-r.y())*sy),round(self.box.width()*sx),round(self.box.height()*sy)))
 
 class AdaptiveGrid(QListWidget):
-    def __init__(self,window):super().__init__();self.owner=window
+    def __init__(self,window):
+        super().__init__();self.owner=window;self._press_item=None;self._press_pos=None
+        self.setDragEnabled(True);self.setDragDropMode(QAbstractItemView.DragOnly)
+    def mimeData(self,items):
+        mime=QMimeData();mime.setUrls([QUrl.fromLocalFile(row['path']) for row in (item.data(Qt.UserRole) for item in items) if row])
+        return mime
+    def startDrag(self,actions):
+        items=[item for item in self.selectedItems() if item.data(Qt.UserRole)]
+        if not items:return
+        drag=QDrag(self);drag.setMimeData(self.mimeData(items))
+        pix=self.owner.thumbnail(items[0].data(Qt.UserRole)['path'])
+        if not pix.isNull():
+            preview=pix.scaled(QSize(160,100)*pix.devicePixelRatio(),Qt.KeepAspectRatio,Qt.SmoothTransformation);preview.setDevicePixelRatio(pix.devicePixelRatio())
+            if len(items)>1:
+                painter=QPainter(preview);painter.setRenderHint(QPainter.Antialiasing);c=self.owner.colors
+                badge=QRectF(4,4,30,22);painter.setPen(Qt.NoPen);painter.setBrush(QColor(c['accent']));painter.drawRoundedRect(badge,11,11)
+                painter.setPen(QColor(c['ink']));painter.setFont(self.owner.card_font);painter.drawText(badge,Qt.AlignCenter,str(len(items)));painter.end()
+            drag.setPixmap(preview);drag.setHotSpot(QPoint(16,16))
+        # Copy only: a file manager must never move a file out of the library.
+        drag.exec(Qt.CopyAction,Qt.CopyAction)
+    def mouseMoveEvent(self,event):
+        if self._press_item is not None and event.buttons()&Qt.LeftButton:
+            if (event.position().toPoint()-self._press_pos).manhattanLength()>=QApplication.startDragDistance():
+                self._press_item=None;self.startDrag(Qt.CopyAction)
+            event.accept();return
+        super().mouseMoveEvent(event)
+    def mouseReleaseEvent(self,event):
+        item=self._press_item;self._press_item=None
+        if item is not None and event.button()==Qt.LeftButton:
+            # A click without a drag on a selected card clears its selection.
+            item.setSelected(False);event.accept();return
+        super().mouseReleaseEvent(event)
     def mousePressEvent(self,event):
         if event.button()==Qt.LeftButton and getattr(self.owner,'select_mode',False):
             item=self.itemAt(event.position().toPoint())
@@ -114,7 +145,8 @@ class AdaptiveGrid(QListWidget):
         if event.button()==Qt.LeftButton and event.modifiers()==Qt.NoModifier:
             item=self.itemAt(event.position().toPoint())
             if item and item.isSelected():
-                item.setSelected(False);event.accept();return
+                # Decide on release: a drag takes the whole selection along.
+                self._press_item=item;self._press_pos=event.position().toPoint();event.accept();return
         super().mousePressEvent(event)
     def wheelEvent(self,event):
         delta=event.pixelDelta().y()
@@ -293,8 +325,9 @@ class ViewerCanvas(QWidget):
         event.accept()
 
 class FullscreenImage(QDialog):
-    def __init__(self,paths,index=0,parent=None):
-        super().__init__(parent);self.paths=paths;self.index=index;self.owner=parent;self.setWindowTitle(tr('Просмотр снимка'))
+    def __init__(self,paths,index=0,parent=None,ids=None,can_trash=False):
+        super().__init__(parent);self.paths=list(paths);self.ids=list(ids) if ids else [];self.index=index;self.owner=parent;self.setWindowTitle(tr('Просмотр снимка'))
+        self.can_trash=bool(can_trash and self.ids);self.trashed=[];self.changed_library=False
         self.setStyleSheet('QDialog{background:#08090e} QLabel{color:#f5f3ff}')
         layout=QVBoxLayout(self);layout.setContentsMargins(18,14,18,14);layout.setSpacing(9)
         self.canvas=ViewerCanvas();layout.addWidget(self.canvas,1)
@@ -316,6 +349,7 @@ class FullscreenImage(QDialog):
         self.hint=QLabel();self.hint.setAlignment(Qt.AlignCenter)
         self.hint.setStyleSheet('color:#98a2b8;font-size:12px');layout.addWidget(self.hint)
         self.hint_text=tr('← → навигация · Ctrl+колесо масштаб · 0 вписать · 1 оригинал · Esc закрыть')
+        if self.ids:self.hint_text+=tr(' · F избранное · C копировать')+(tr(' · Del в корзину') if self.can_trash else '')
         self.hint.setText(self.hint_text)
         self.canvas.step.connect(self.step);self.canvas.changed.connect(self.update_status)
         self.show_image()
@@ -330,16 +364,34 @@ class FullscreenImage(QDialog):
     def show_image(self):
         path=self.paths[self.index];pix=load_pixmap(path)
         self.canvas.set_image(pix)
-        self.caption.setText(f'{self.index+1} / {len(self.paths)}    ·    {Path(path).name}')
+        star=''
+        if self.ids and self.owner:
+            row=self.owner.library.get(self.ids[self.index])
+            if row and row.get('favorite'):star='★  '
+        self.caption.setText(f'{star}{self.index+1} / {len(self.paths)}    ·    {Path(path).name}')
         self.update_status()
+    def flash(self,text):
+        self.hint.setText(tr(text));QTimer.singleShot(1400,lambda:self.hint.setText(self.hint_text))
+    def toggle_favorite(self):
+        if not self.ids or not self.owner:return
+        row=self.owner.library.get(self.ids[self.index])
+        if not row:return
+        value=0 if row.get('favorite') else 1
+        self.owner.library.update(row['id'],favorite=value);self.changed_library=True
+        self.flash('Добавлено в избранное' if value else 'Убрано из избранного');self.show_image()
+    def trash_current(self):
+        if not self.can_trash or not self.paths:return
+        item_id=self.ids.pop(self.index);self.paths.pop(self.index)
+        self.owner.library.trash([item_id]);self.trashed.append(item_id);self.changed_library=True
+        if not self.paths:self.accept();return
+        self.index%=len(self.paths);self.show_image();self.flash('Перемещено в корзину')
     def step(self,delta):
         if not self.paths:return
         self.index=(self.index+delta)%len(self.paths);self.show_image()
     def copy(self):
         if self.canvas.pixmap.isNull():return
         QApplication.clipboard().setImage(self.canvas.pixmap.toImage())
-        self.hint.setText(tr('Изображение в буфере обмена'))
-        QTimer.singleShot(1400,lambda:self.hint.setText(self.hint_text))
+        self.flash('Изображение в буфере обмена')
     def edit_current(self):
         if not self.paths:return
         path=self.paths[self.index]
@@ -361,6 +413,9 @@ class FullscreenImage(QDialog):
         elif key==Qt.Key_0:self.canvas.fit_image()
         elif key==Qt.Key_1:self.canvas.zoom_to(1.0)
         elif key==Qt.Key_Space:self.canvas.toggle_zoom()
+        elif key==Qt.Key_Delete:self.trash_current()
+        elif key==Qt.Key_F and not event.modifiers():self.toggle_favorite()
+        elif key==Qt.Key_C and event.modifiers() in (Qt.NoModifier,Qt.ControlModifier):self.copy()
         else:super().keyPressEvent(event)
 
 class NavItem(QPushButton):
@@ -492,8 +547,11 @@ class Window(QMainWindow):
         self.stack=QStackedWidget();layout.addWidget(self.stack,1);self.pages={}
         self.make_gallery();self.make_notes();self.make_headset();self.make_themes();self.make_settings()
         self.rebuild_collection_buttons()
-        self.toast=QLabel(self.root);self.toast.setObjectName('toast');self.toast.setWordWrap(True);self.toast.setAlignment(Qt.AlignCenter);self.toast.hide()
-        self.toast_effect=QGraphicsOpacityEffect(self.toast);self.toast_effect.setOpacity(0);self.toast.setGraphicsEffect(self.toast_effect)
+        self.toast_box=QFrame(self.root);self.toast_box.setObjectName('toast');toast_layout=QHBoxLayout(self.toast_box);toast_layout.setContentsMargins(20,10,12,10);toast_layout.setSpacing(12)
+        self.toast=QLabel();self.toast.setObjectName('toastText');self.toast.setWordWrap(True);self.toast.setAlignment(Qt.AlignCenter);toast_layout.addWidget(self.toast,1)
+        self.toast_action=QPushButton();self.toast_action.setObjectName('toastAction');self.toast_action.setCursor(Qt.PointingHandCursor);self.toast_action.hide();toast_layout.addWidget(self.toast_action)
+        self.toast_action.clicked.connect(self.run_toast_action);self.toast_callback=None;self.toast_box.hide()
+        self.toast_effect=QGraphicsOpacityEffect(self.toast_box);self.toast_effect.setOpacity(0);self.toast_box.setGraphicsEffect(self.toast_effect)
         self.toast_timer=QTimer(self);self.toast_timer.setSingleShot(True);self.toast_timer.timeout.connect(self.hide_toast)
         self.metadata_timer=QTimer(self);self.metadata_timer.setSingleShot(True);self.metadata_timer.timeout.connect(self.flush_metadata)
         self.title_edit.textEdited.connect(self.metadata_edited);self.description.textChanged.connect(self.metadata_edited)
@@ -503,7 +561,7 @@ class Window(QMainWindow):
             self.scan_active=False;self.scan_timer=QTimer(self);self.scan_timer.timeout.connect(self.scan_folder);self.scan_timer.start(30000)
             # Files dropped into the capture folder by other tools show up right
             # away; the timer above stays as a fallback for missed events.
-            self.folder_watcher=QFileSystemWatcher(self);self.watch_debounce=QTimer(self);self.watch_debounce.setSingleShot(True);self.watch_debounce.setInterval(700)
+            self.folder_watcher=QFileSystemWatcher(self);self.watch_debounce=QTimer(self);self.watch_debounce.setSingleShot(True);self.watch_debounce.setInterval(2500)
             self.folder_watcher.directoryChanged.connect(lambda _:self.watch_debounce.start());self.watch_debounce.timeout.connect(self.scan_folder);self.watch_captures()
             QTimer.singleShot(1500,self.scan_folder);self.make_tray()
             QTimer.singleShot(2800,self.start_ocr_index)
@@ -556,8 +614,12 @@ class Window(QMainWindow):
         QLabel#sectionhint {{ color:{c['muted']}; font-size:12px; }}
         QLabel#emptyTitle {{ font-size:19px; font-weight:600; }}
         QLabel#emptyHint {{ color:{c['muted']}; font-size:13px; }}
-        QLabel#toast {{ background:{c['text']}; color:{c['bg']}; border-radius:12px; padding:12px 20px; font-weight:500; }}
-        QLabel#toast[error="true"] {{ background:#c96a6a; color:#ffffff; }}
+        QFrame#toast {{ background:{c['text']}; border:0; border-radius:12px; }}
+        QFrame#toast[error="true"] {{ background:#c96a6a; }}
+        QLabel#toastText {{ background:transparent; color:{c['bg']}; font-weight:500; padding:2px 0; }}
+        QFrame#toast[error="true"] QLabel#toastText {{ color:#ffffff; }}
+        QPushButton#toastAction {{ background:transparent; color:{c['bg']}; border:1px solid {c['muted']}; border-radius:8px; padding:5px 12px; font-weight:600; }}
+        QPushButton#toastAction:hover {{ background:{c['muted']}; }}
         QLabel#badge {{ background:{c['input']}; color:{c['muted']}; border:1px solid {c['line']}; border-radius:9px; padding:5px 10px; font-size:11px; font-weight:600; }}
         QLabel#badge[state="ok"] {{ background:{c['soft']}; color:{c['accent']}; border-color:{c['accent']}; }}
         QLabel#badge[state="busy"] {{ background:{c['card']}; color:{c['text']}; border-color:{c['line']}; }}
@@ -1186,7 +1248,8 @@ class Window(QMainWindow):
         self.search=QLineEdit();self.search.setPlaceholderText(tr('Название, текст, теги…'));self.search.setFixedWidth(210);self.search.setClearButtonEnabled(False);self.search.addAction(glyph('search'),QLineEdit.LeadingPosition);self.search.setAccessibleName(tr('Поиск'))
         self.search_clear=QAction(glyph('close'),'',self);self.search_clear.setToolTip(tr('Сбросить поиск'));self.search_clear.triggered.connect(self.search.clear)
         self.search.addAction(self.search_clear,QLineEdit.TrailingPosition);self.search_clear.setVisible(False)
-        self.search.textChanged.connect(self.search_changed);bar.addWidget(self.search)
+        self.search_timer=QTimer(self);self.search_timer.setSingleShot(True);self.search_timer.setInterval(220);self.search_timer.timeout.connect(self.apply_search)
+        self.search.textChanged.connect(self.search_changed);self.search.returnPressed.connect(self.apply_search);bar.addWidget(self.search)
         content=QHBoxLayout();content.setSpacing(20);content.addWidget(self._make_gallery_nav())
         right=QWidget();right_layout=QVBoxLayout(right);right_layout.setContentsMargins(0,0,0,0);right_layout.setSpacing(14);right_layout.addLayout(bar)
         self.gallery_body=GalleryBody();body=QHBoxLayout(self.gallery_body);body.setContentsMargins(0,0,0,0);body.setSpacing(20);self.drop_overlay=self.gallery_body.overlay
@@ -1373,10 +1436,19 @@ class Window(QMainWindow):
     def watch_captures(self):
         watcher=getattr(self,'folder_watcher',None)
         if watcher is None:return
-        folder=str(self.config.captures)
-        if watcher.directories()==[folder]:return
-        if watcher.directories():watcher.removePaths(watcher.directories())
-        if os.path.isdir(folder):watcher.addPath(folder)
+        # Captures go into per-day subfolders, so every folder the scanner
+        # visits is watched; import folders are skipped like in the scan.
+        root=Path(self.config.captures);wanted=set()
+        if root.is_dir():
+            wanted.add(str(root))
+            try:
+                for path in root.rglob('*'):
+                    if path.is_dir() and not path.is_symlink() and not any(part in IMPORT_DIRS or part.startswith('.') for part in path.relative_to(root).parts):
+                        wanted.add(str(path))
+            except OSError:pass
+        current=set(watcher.directories())
+        if current-wanted:watcher.removePaths(sorted(current-wanted))
+        if wanted-current:watcher.addPaths(sorted(wanted-current))
     def scan_folder(self):
         self.watch_captures()
         if self.scan_active:
@@ -1397,6 +1469,7 @@ class Window(QMainWindow):
     def gallery_active(self):
         return self.stack.currentIndex()==self.pages.get('gallery')
     def dragEnterEvent(self,event):
+        if event.source() is self.grid:event.ignore();return
         if self.gallery_active() and self.drop_paths(event.mimeData()):
             self.drop_overlay.show_over();event.acceptProposedAction();return
         event.ignore()
@@ -1583,7 +1656,13 @@ class Window(QMainWindow):
     def refresh_all(self):
         self.refresh_library()
     def search_changed(self,text):
-        self.search_clear.setVisible(bool(text));self.refresh(force=True)
+        # Rebuilding the grid on every key press is wasted work while typing;
+        # clearing the field still applies at once.
+        self.search_clear.setVisible(bool(text))
+        if text:self.search_timer.start()
+        else:self.apply_search()
+    def apply_search(self):
+        self.search_timer.stop();self.refresh(force=True)
     def show_page(self,key):
         if key=='connections':key='settings'
         self.flush_metadata();self.stack.setCurrentIndex(self.pages[key]);self.setWindowTitle(tr({'gallery':'Снимки','notes':'Заметки','headset':'Наушники','themes':'Темы','settings':'Настройки'}[key]))
@@ -1883,9 +1962,16 @@ class Window(QMainWindow):
         self._capture_restore=False
     def bring_forward(self): self.showNormal(); self.raise_(); self.activateWindow()
     def trash_selected(self):
-        if self.active_view=='trash': self.library.restore(self.selected)
-        else:self.library.trash(self.selected)
-        self.refresh(force=True)
+        ids=list(self.selected)
+        if not ids:return
+        if self.active_view=='trash':
+            self.library.restore(ids);self.refresh(force=True);return
+        self.library.trash(ids);self.refresh(force=True);self.offer_undo_trash(ids)
+    def offer_undo_trash(self,ids):
+        ids=list(ids)
+        if ids:self.notice(trf('Перемещено в корзину: {count}',count=len(ids)),action='Отменить',callback=lambda:self.undo_trash(ids))
+    def undo_trash(self,ids):
+        self.library.restore(ids);self.refresh(force=True);self.select_ids(ids);self.notice('Восстановлено')
     def open_image(self,item=None):
         if self.select_mode:return
         if item is not None:
@@ -1898,7 +1984,9 @@ class Window(QMainWindow):
         cards=[row for row in cards if row]
         paths=[row['path'] for row in cards]
         index=next((i for i,row in enumerate(cards) if row['id']==item_id),0)
-        viewer=FullscreenImage(paths,index,self);viewer.showFullScreen();viewer.exec()
+        viewer=FullscreenImage(paths,index,self,ids=[row['id'] for row in cards],can_trash=self.active_view!='trash');viewer.showFullScreen();viewer.exec()
+        if viewer.changed_library:self.refresh(force=True)
+        if viewer.trashed:self.offer_undo_trash(viewer.trashed)
     def grid_context_menu(self,event):
         item=self.grid.itemAt(event.pos())
         if item is None or not item.data(Qt.UserRole):return
@@ -2039,20 +2127,26 @@ class Window(QMainWindow):
     def hide_toast(self):
         animation=QPropertyAnimation(self.toast_effect,b'opacity',self);animation.setDuration(150);animation.setStartValue(self.toast_effect.opacity())
         animation.setEndValue(0.0);animation.setEasingCurve(QEasingCurve.OutCubic)
-        animation.finished.connect(lambda:self.toast.hide() if self.toast_effect.opacity()<0.05 else None)
+        animation.finished.connect(lambda:self.toast_box.hide() if self.toast_effect.opacity()<0.05 else None)
+        self.toast_callback=None
         self.toast_hide_animation=animation;animation.start()
-    def notice(self,text,error=False):
+    def run_toast_action(self):
+        callback=self.toast_callback;self.toast_callback=None;self.toast_timer.stop();self.hide_toast()
+        if callback:callback()
+    def notice(self,text,error=False,action='',callback=None):
         if getattr(self,'toast_hide_animation',None):self.toast_hide_animation.stop()
-        self.toast.setText(tr(text));self.toast.setProperty('error','true' if error else 'false')
-        style=self.toast.style();style.unpolish(self.toast);style.polish(self.toast)
-        self.toast.setFixedWidth(min(540,max(300,self.width()-160)));self.toast.adjustSize()
-        x=(self.root.width()-self.toast.width())//2;y=self.root.height()-self.toast.height()-24
-        self.toast.move(x,y+8);self.toast.show();self.toast.raise_()
+        self.toast.setText(tr(text));self.toast_box.setProperty('error','true' if error else 'false')
+        self.toast_callback=callback if action else None;self.toast_action.setText(tr(action));self.toast_action.setVisible(bool(action))
+        for widget in (self.toast_box,self.toast,self.toast_action):
+            style=widget.style();style.unpolish(widget);style.polish(widget)
+        self.toast_box.setFixedWidth(min(560,max(320,self.width()-160)));self.toast_box.adjustSize()
+        x=(self.root.width()-self.toast_box.width())//2;y=self.root.height()-self.toast_box.height()-24
+        self.toast_box.move(x,y+8);self.toast_box.show();self.toast_box.raise_()
         self.toast_effect.setOpacity(0.0)
         fade=QPropertyAnimation(self.toast_effect,b'opacity',self);fade.setDuration(170);fade.setStartValue(0.0);fade.setEndValue(1.0);fade.setEasingCurve(QEasingCurve.OutCubic)
-        slide=QPropertyAnimation(self.toast,b'pos',self);slide.setDuration(190);slide.setStartValue(QPoint(x,y+8));slide.setEndValue(QPoint(x,y));slide.setEasingCurve(QEasingCurve.OutCubic)
+        slide=QPropertyAnimation(self.toast_box,b'pos',self);slide.setDuration(190);slide.setStartValue(QPoint(x,y+8));slide.setEndValue(QPoint(x,y));slide.setEasingCurve(QEasingCurve.OutCubic)
         self.toast_animations=(fade,slide);fade.start();slide.start()
-        self.toast_timer.start(3800)
+        self.toast_timer.start(7000 if action else 3800)
     def save_settings(self):
         try:
             folder=Path(self.folder.text()).expanduser().resolve();folder.mkdir(parents=True,exist_ok=True)

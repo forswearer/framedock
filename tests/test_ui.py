@@ -127,7 +127,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window.active_tag,'urgent')
         self.assertEqual(self.window.tag_button.text(),'#Urgent')
         self.assertTrue(self.window.tag_button.isChecked())
-        self.window.search.setText('urgent');self.app.processEvents()
+        self.window.search.setText('urgent');self.window.apply_search();self.app.processEvents()
         self.assertEqual(len(self.cards()),1)
         self.window.search.clear();self.window.set_tag_filter('');self.app.processEvents()
         self.assertEqual(len(self.cards()),1)
@@ -206,7 +206,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.lib.get(item_id)['description'],'A very important note')
         self.assertIn('Saved',self.window.notes_status.text())
         self.assertIn('21 / 4096',self.window.notes_count.text())
-        self.window.search.setText('important');self.app.processEvents();self.assertEqual([row['id'] for row in self.cards()],[item_id])
+        self.window.search.setText('important');self.window.apply_search();self.app.processEvents();self.assertEqual([row['id'] for row in self.cards()],[item_id])
         self.window.search.clear();self.window.select_id(item_id);self.window.clear_notes();self.window.flush_metadata()
         self.assertEqual(self.lib.get(item_id)['description'],'')
     def test_long_note_draft_survives_selection_change(self):
@@ -222,12 +222,12 @@ class WindowTests(unittest.TestCase):
         path=Path(self.temp.name)/'ocr.png';path.write_bytes(b'image');item_id=self.lib.add(path)
         self.lib.ocr_save(item_id,'Invoice total 42\nMeeting notes in Aurora','eng+rus',path.stat().st_mtime)
         self.window.refresh(force=True)
-        self.window.search.setText('invoice');self.app.processEvents()
+        self.window.search.setText('invoice');self.window.apply_search();self.app.processEvents()
         self.assertEqual([row['id'] for row in self.cards()],[item_id])
         self.window.select_id(item_id)
         self.assertIn('Invoice total 42',self.window.ocr_label.text())
         self.assertFalse(self.window.ocr_label.isHidden())
-        self.window.search.setText('invoice missing');self.app.processEvents()
+        self.window.search.setText('invoice missing');self.window.apply_search();self.app.processEvents()
         self.assertEqual(self.cards(),[])
     def test_multiple_selection_uses_batch_tag_editor(self):
         ids=[]
@@ -314,7 +314,7 @@ class WindowTests(unittest.TestCase):
         with patch('framedock.ui.QMessageBox',FakeMessageBox):self.window.clear_thumbnail_cache()
         self.assertFalse(thumb.exists());self.assertIn('Cache cleared',self.window.toast.text())
     def test_search_empty_state_offers_clear_action(self):
-        self.window.search.setText('zzz')
+        self.window.search.setText('zzz');self.window.apply_search()
         self.assertEqual(self.window.empty.title.text(),'No matches')
         self.assertIn('zzz',self.window.empty.hint.text())
         self.assertFalse(self.window.empty.hint.text().startswith('Ничего'))
@@ -380,6 +380,49 @@ class WindowTests(unittest.TestCase):
         button=self.window.view_buttons['all']
         self.assertEqual(button.text(),tr('Все фото'))
         self.assertEqual(button.count,1)
+    def test_search_waits_for_a_typing_pause(self):
+        for name in ('alpha.png','beta.png'):
+            path=Path(self.temp.name)/name;path.write_bytes(b'image');self.lib.add(path)
+        self.window.show_gallery('all');self.app.processEvents()
+        self.window.search.setText('alpha')
+        self.assertEqual(len(self.cards()),2)
+        self.assertTrue(self.window.search_timer.isActive())
+        self.window.apply_search()
+        self.assertEqual([row['name'] for row in self.cards()],['alpha.png'])
+        self.window.search.setText('')
+        self.assertEqual(len(self.cards()),2)
+    def test_trash_offers_undo(self):
+        path=Path(self.temp.name)/'oops.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
+        self.window.trash_selected()
+        self.assertEqual(self.lib.get(item_id)['status'],'trash')
+        self.assertFalse(self.window.toast_action.isHidden())
+        self.window.toast_action.click();self.app.processEvents()
+        self.assertNotEqual(self.lib.get(item_id)['status'],'trash')
+        self.assertEqual(self.window.selected,[item_id])
+    def test_viewer_shortcuts_trash_and_favorite(self):
+        from framedock.ui import FullscreenImage
+        ids=[];paths=[]
+        for i in range(2):
+            image=QImage(40,30,QImage.Format_RGB32);image.fill(QColor('#335577'))
+            path=Path(self.temp.name)/f'view-{i}.png';image.save(str(path));paths.append(str(path));ids.append(self.lib.add(path))
+        viewer=FullscreenImage(paths,0,self.window,ids=ids,can_trash=True)
+        viewer.toggle_favorite();self.assertEqual(self.lib.get(ids[0])['favorite'],1)
+        self.assertIn('★',viewer.caption.text())
+        viewer.trash_current()
+        self.assertEqual(self.lib.get(ids[0])['status'],'trash');self.assertEqual(viewer.ids,[ids[1]]);self.assertEqual(viewer.trashed,[ids[0]])
+        viewer.close();viewer.deleteLater()
+    def test_cards_drag_out_as_file_urls(self):
+        path=Path(self.temp.name)/'share.png';path.write_bytes(b'image');item_id=self.lib.add(path)
+        self.window.show_gallery('all');self.window.select_id(item_id);self.app.processEvents()
+        mime=self.window.grid.mimeData(self.window.grid.selectedItems())
+        self.assertEqual([url.toLocalFile() for url in mime.urls()],[str(path.resolve())])
+    def test_capture_folder_watch_includes_day_folders(self):
+        from PySide6.QtCore import QFileSystemWatcher
+        root=Path(self.config.captures);(root/'2026-12-28').mkdir(parents=True);(root/'Импорт').mkdir()
+        self.window.folder_watcher=QFileSystemWatcher();self.window.watch_captures()
+        watched=set(self.window.folder_watcher.directories())
+        self.assertIn(str(root),watched);self.assertIn(str(root/'2026-12-28'),watched);self.assertNotIn(str(root/'Импорт'),watched)
     def test_thumbnail_cache_version_clears_stale_files(self):
         directory=self.config.root/'cache'/'thumbnails';directory.mkdir(parents=True,exist_ok=True)
         stale=directory/'stale.png';stale.write_bytes(b'old')

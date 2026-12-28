@@ -14,6 +14,14 @@ _language = DEFAULT_LANGUAGE
 
 # Russian source string -> English text.
 EN = {
+    # Undo, viewer shortcuts.
+    'Перемещено в корзину: {count}': 'Moved to Trash: {count}',
+    'Перемещено в корзину': 'Moved to Trash',
+    'Восстановлено': 'Restored',
+    'Добавлено в избранное': 'Added to Favorites',
+    'Убрано из избранного': 'Removed from Favorites',
+    ' · F избранное · C копировать': ' · F favorite · C copy',
+    ' · Del в корзину': ' · Del to Trash',
     # Window, navigation and gallery.
     'Снимки': 'Screenshots',
     'Сохранить экран': 'Capture screen',

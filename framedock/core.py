@@ -702,8 +702,11 @@ class Library:
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
             marks = ','.join('?' for _ in chunk)
+            # Without a query the preview only shows the start of the text,
+            # so there is no need to load whole OCR documents for every row.
+            column = 'text' if query else f'substr(text, 1, {int(limit) * 4})'
             for text_row in db.execute(
-                f'SELECT image_id, text FROM image_text WHERE image_id IN ({marks})',
+                f'SELECT image_id, {column} FROM image_text WHERE image_id IN ({marks})',
                 chunk,
             ):
                 mapping[text_row['image_id']] = text_row[1]

@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.17.0
+Version:        2.17.1
 Release:        1%{?dist}
 Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
@@ -55,6 +55,13 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Mon Dec 28 2026 FrameDock <framedock@localhost> - 2.17.1-1
+- Drag screenshots out of the gallery into other apps (always as a copy).
+- Offer Undo after moving screenshots to Trash.
+- Viewer shortcuts: Delete moves to Trash, F toggles favorite, C copies.
+- Search waits for a short typing pause instead of rebuilding on every key.
+- Watch per-day capture subfolders and wait until new files are complete.
+
 * Thu Dec 24 2026 FrameDock <framedock@localhost> - 2.17.0-1
 - Remove the Discord integration: delivery queue, channel import, hub sync,
   quick send (F7), bot token and the network status badge.
