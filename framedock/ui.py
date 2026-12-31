@@ -1910,6 +1910,7 @@ class Window(QMainWindow):
             return self.notice('Предыдущий захват ещё не завершён.')
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
         self._capture_hidden=self.isVisible()
+        self.notice('Запускаю запись…')
         if self.isVisible():
             self.hide(); QTimer.singleShot(80,lambda:self.recorder.start(mode))
         else:self.recorder.start(mode)

@@ -5,10 +5,9 @@ frame through the CPU and stalls the compositor.  The default backends keep
 frames on the GPU when they can, and start without asking the user to click
 a monitor:
 
-1. gpu-screen-recorder, if it is installed
-2. the desktop portal plus GStreamer or ffmpeg PipeWire, with a saved restore token
+1. KWin screencast on Wayland, which records the current output without a click
+2. gpu-screen-recorder, if it is installed
 3. ffmpeg x11grab on an X11 session
-4. Spectacle, only when nothing else can record
 
 OBS is a separate optional engine.  It is used only when the user turns it on.
 """
@@ -26,6 +25,7 @@ from pathlib import Path
 from PySide6.QtCore import QDateTime, QObject, QTimer, Signal
 
 from .core import VIDEO_EXT
+from . import kwin as kwinmod
 from . import obs as obsmod
 
 
@@ -115,17 +115,19 @@ def portal_ready():
     return portal_available() and (gst_pipewire_ready() or ffmpeg_pipewire_ready())
 
 
+def pipewire_encoder_ready():
+    return gst_pipewire_ready() or ffmpeg_pipewire_ready()
+
+
 def recording_backend(engine='builtin'):
     if engine == 'obs':
         return 'obs' if obsmod.obs_binary() else ''
+    if _wayland() and kwinmod.available() and pipewire_encoder_ready():
+        return 'kwin'
     if _which('gpu-screen-recorder'):
         return 'gsr'
-    if portal_ready():
-        return 'portal'
     if _which('ffmpeg') and not _wayland():
         return 'ffmpeg'
-    if _which('spectacle'):
-        return 'spectacle'
     return ''
 
 
@@ -177,11 +179,13 @@ def _ffmpeg_x11_args(fps, target, encoder):
     return args
 
 
-def _gst_args(fd, node, fps, target):
+def _gst_args(node, fps, target, fd=None):
     encoder = gst_encoder() or 'x264enc'
+    source = ['pipewiresrc', f'path={int(node)}', 'do-timestamp=true', 'keepalive-time=1000']
+    if fd is not None:
+        source.insert(1, f'fd={int(fd)}')
     args = [
-        'gst-launch-1.0', '-e',
-        'pipewiresrc', f'fd={int(fd)}', f'path={int(node)}', 'do-timestamp=true', 'keepalive-time=1000',
+        'gst-launch-1.0', '-e', *source,
         '!', 'videoconvert', '!', 'videorate', '!', f'video/x-raw,framerate={int(fps)}/1', '!',
     ]
     if encoder == 'vp8enc':
@@ -333,6 +337,7 @@ class Recorder(QObject):
         self._exit_code = 0
         self._started_at = 0
         self._cast = None
+        self._kwin = None
         self._obs = None
         self._obs_proc = None
         self._obs_owned = False
@@ -365,7 +370,7 @@ class Recorder(QObject):
             if engine == 'obs':
                 self.error.emit('Для записи через OBS нужен OBS Studio.')
             else:
-                self.error.emit('Для записи экрана нужен gpu-screen-recorder, GStreamer, ffmpeg или Spectacle.')
+                self.error.emit('Для записи экрана нужен GStreamer с PipeWire. Поставь pipewire-gstreamer и gstreamer1-plugins-good.')
             return
         folder = self.config.captures / QDateTime.currentDateTime().toString('yyyy-MM-dd')
         folder.mkdir(parents=True, exist_ok=True)
@@ -381,14 +386,14 @@ class Recorder(QObject):
             self._starting = True
             threading.Thread(target=self._start_obs, args=(fps,), daemon=True).start()
             return
-        if backend == 'portal' and mode == 'screen':
+        if backend == 'kwin' and mode == 'screen':
             self._starting = True
-            threading.Thread(target=self._start_portal, args=(fps,), daemon=True).start()
+            threading.Thread(target=self._start_kwin, args=(fps,), daemon=True).start()
             return
-        if backend == 'portal':
-            backend = 'spectacle' if _which('spectacle') else ('gsr' if _which('gpu-screen-recorder') else '')
+        if backend == 'kwin':
+            backend = 'gsr' if _which('gpu-screen-recorder') else ''
             if not backend:
-                self.error.emit('Для записи экрана нужен gpu-screen-recorder, GStreamer, ffmpeg или Spectacle.')
+                self.error.emit('Запись области и окна сейчас доступна через gpu-screen-recorder.')
                 return
             self.backend = backend
         self._launch_process(backend, mode, fps)
@@ -399,9 +404,12 @@ class Recorder(QObject):
         elif backend == 'spectacle':
             args = _spectacle_args(mode, self.target)
         elif backend == 'gst':
-            args = _gst_args(pass_fds[0], self._cast.node, fps, self.target)
+            node = self._kwin.node if self._kwin else self._cast.node
+            fd = pass_fds[0] if pass_fds else None
+            args = _gst_args(node, fps, self.target, fd=fd)
         elif backend == 'pipewire':
-            args = _ffmpeg_pipewire_args(self._cast.node, fps, self.target, pick_encoder() or 'libx264')
+            node = self._kwin.node if self._kwin else self._cast.node
+            args = _ffmpeg_pipewire_args(node, fps, self.target, pick_encoder() or 'libx264')
         else:
             args = _ffmpeg_x11_args(fps, self.target, pick_encoder() or 'libx264')
         try:
@@ -418,6 +426,17 @@ class Recorder(QObject):
         self._starting = False
         self._watch.start()
         self.started.emit()
+
+    def _start_kwin(self, fps):
+        stream = kwinmod.KWinStream()
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            self._portal_err.emit()
+            return
+        self._kwin = stream
+        self._portal_ok.emit(int(fps))
 
     def _start_portal(self, fps):
         token = str(self.config.get('screencast_token') or '')
@@ -442,7 +461,7 @@ class Recorder(QObject):
         self._portal_ok.emit(int(fps))
 
     def _portal_ready(self, fps):
-        if self._stopping or not self._cast or self._cast.fd is None:
+        if self._stopping or (not self._kwin and (not self._cast or self._cast.fd is None)):
             self._starting = False
             self._close_cast()
             if self._stopping:
@@ -452,7 +471,8 @@ class Recorder(QObject):
             self.backend = 'gst'
             if self.target and gst_encoder() == 'vp8enc':
                 self.target = Path(self.target).with_suffix('.webm')
-            self._launch_process('gst', 'screen', fps, pass_fds=(int(self._cast.fd),))
+            fds = (int(self._cast.fd),) if self._cast and self._cast.fd is not None else ()
+            self._launch_process('gst', 'screen', fps, pass_fds=fds)
             return
         if ffmpeg_pipewire_ready():
             self.backend = 'pipewire'
@@ -463,13 +483,6 @@ class Recorder(QObject):
     def _portal_failed(self):
         self._starting = False
         self._close_cast()
-        if _which('spectacle') and not self._stopping:
-            self.backend = 'spectacle'
-            if self.target:
-                self.target = Path(self.target).with_suffix('.webm')
-            fps = int(self.config.get('record_fps', 60) or 60)
-            self._launch_process('spectacle', self.mode, fps)
-            return
         if self._stopping:
             self.error.emit('')
         else:
@@ -506,6 +519,14 @@ class Recorder(QObject):
                 status = {}
             if not status.get('outputActive'):
                 client.request('StartRecord')
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                status = client.request('GetRecordStatus')
+                if status.get('outputActive'):
+                    break
+                time.sleep(0.3)
+            else:
+                raise OSError('OBS did not start recording')
         except Exception:
             self._obs_proc = proc
             self._obs_owned = owned
@@ -587,9 +608,13 @@ class Recorder(QObject):
             if self._obs_proc.poll() is None:
                 self._obs_proc.terminate()
                 try:
-                    self._obs_proc.wait(timeout=6)
+                    self._obs_proc.wait(timeout=4)
                 except subprocess.TimeoutExpired:
                     self._obs_proc.kill()
+                    try:
+                        self._obs_proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
         self._obs_proc = None
         self._obs_owned = False
         target = self.target
@@ -659,6 +684,9 @@ class Recorder(QObject):
         if self._cast is not None:
             self._cast.close()
             self._cast = None
+        if self._kwin is not None:
+            self._kwin.close()
+            self._kwin = None
 
     def _accept_file(self, target):
         if target and Path(target).exists() and Path(target).stat().st_size > 0:

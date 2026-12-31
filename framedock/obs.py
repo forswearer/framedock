@@ -22,12 +22,33 @@ SCENE = 'FrameDock'
 PORT = 4455
 
 
-def obs_binary():
+def obs_command():
     from shutil import which
-    return which('obs') or which('obs-studio') or ''
+    if which('obs'):
+        return ['obs']
+    if which('obs-studio'):
+        return ['obs-studio']
+    if which('flatpak'):
+        try:
+            result = subprocess.run(
+                ['flatpak', 'info', 'com.obsproject.Studio'],
+                capture_output=True, timeout=4,
+            )
+            if result.returncode == 0:
+                return ['flatpak', 'run', 'com.obsproject.Studio']
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return []
+
+
+def obs_binary():
+    command = obs_command()
+    return command[0] if command else ''
 
 
 def config_root():
+    if obs_command()[:1] == ['flatpak']:
+        return Path.home() / '.var/app/com.obsproject.Studio/config/obs-studio'
     return Path.home() / '.config' / 'obs-studio'
 
 
@@ -55,11 +76,13 @@ def ensure_profile(output_dir, fps=60, width=1920, height=1080, root=None):
 
     global_ini = root / 'global.ini'
     if not global_ini.exists():
-        _write(global_ini, '[General]\nFirstRun=true\nEnableAutoUpdates=false\n')
+        _write(global_ini, '[General]\nFirstRun=false\nEnableAutoUpdates=false\n')
     else:
         text = global_ini.read_text(encoding='utf-8', errors='replace')
-        if 'FirstRun=' not in text:
-            _write(global_ini, text.rstrip() + '\nFirstRun=true\n')
+        if 'FirstRun=true' in text:
+            _write(global_ini, text.replace('FirstRun=true', 'FirstRun=false'))
+        elif 'FirstRun=' not in text:
+            _write(global_ini, text.rstrip() + '\nFirstRun=false\n')
 
     profile_dir = root / 'basic' / 'profiles' / PROFILE
     _write(profile_dir / 'basic.ini', '\n'.join([
@@ -196,7 +219,10 @@ def ensure_profile(output_dir, fps=60, width=1920, height=1080, root=None):
     }
     scenes = root / 'basic' / 'scenes'
     scenes.mkdir(parents=True, exist_ok=True)
-    (scenes / f'{PROFILE}.json').write_text(json.dumps(collection, indent=2), encoding='utf-8')
+    scene_path = scenes / f'{PROFILE}.json'
+    # Keep an existing collection so OBS can reuse the PipeWire restore token.
+    if not scene_path.exists():
+        scene_path.write_text(json.dumps(collection, indent=2), encoding='utf-8')
 
     plugin = root / 'plugin_config' / 'obs-websocket' / 'config.json'
     current = _read_json(plugin)
@@ -236,18 +262,18 @@ def obs_running():
     except (OSError, subprocess.SubprocessError):
         pass
     try:
-        result = subprocess.run(['pgrep', '-f', 'obs-studio'], capture_output=True, timeout=2)
+        result = subprocess.run(['pgrep', '-x', 'obs-studio'], capture_output=True, timeout=2)
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
 def launch_obs():
-    binary = obs_binary()
-    if not binary:
+    command = obs_command()
+    if not command:
         raise RuntimeError('missing-obs')
-    args = [
-        binary, '--disable-shutdown-check', '--minimize-to-tray',
+    args = command + [
+        '--disable-shutdown-check', '--minimize-to-tray',
         '--profile', PROFILE, '--collection', PROFILE, '--scene', SCENE,
     ]
     return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

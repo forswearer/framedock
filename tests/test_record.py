@@ -18,16 +18,18 @@ class RecordHelpersTests(unittest.TestCase):
         self.assertTrue(is_video('clip.MP4'))
         self.assertFalse(is_video('shot.png'))
 
-    def test_backend_prefers_gpu_recorder_then_portal(self):
-        with patch('framedock.record._which', side_effect=lambda name: '/usr/bin/' + name if name == 'gpu-screen-recorder' else ''):
+    def test_backend_prefers_kwin_then_gpu_recorder(self):
+        with patch('framedock.record._wayland', return_value=True), \
+             patch('framedock.kwin.available', return_value=True), \
+             patch('framedock.record.pipewire_encoder_ready', return_value=True):
+            self.assertEqual(recording_backend(), 'kwin')
+        with patch('framedock.record._wayland', return_value=False), \
+             patch('framedock.record._which', side_effect=lambda name: '/usr/bin/' + name if name == 'gpu-screen-recorder' else ''):
             self.assertEqual(recording_backend(), 'gsr')
-        with patch('framedock.record._which', return_value=''), \
-             patch('framedock.record.portal_ready', return_value=True):
-            self.assertEqual(recording_backend(), 'portal')
-        with patch('framedock.record._which', side_effect=lambda name: '/usr/bin/spectacle' if name == 'spectacle' else ''), \
-             patch('framedock.record.portal_ready', return_value=False), \
-             patch('framedock.record._wayland', return_value=True):
-            self.assertEqual(recording_backend(), 'spectacle')
+        with patch('framedock.record._wayland', return_value=True), \
+             patch('framedock.kwin.available', return_value=False), \
+             patch('framedock.record._which', side_effect=lambda name: '/usr/bin/spectacle' if name == 'spectacle' else ''):
+            self.assertEqual(recording_backend(), '')
 
     def test_obs_engine_needs_obs(self):
         with patch('framedock.obs.obs_binary', return_value=''):
@@ -46,6 +48,11 @@ class RecordHelpersTests(unittest.TestCase):
             self.assertIn(str(output), (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
             self.assertTrue(settings.get('server_enabled'))
             self.assertIn('FPSCommon=30', (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
+            self.assertIn('FirstRun=false', (root / 'global.ini').read_text(encoding='utf-8'))
+            scene_path = root / 'basic' / 'scenes' / 'FrameDock.json'
+            scene_path.write_text('{"keep": true}', encoding='utf-8')
+            ensure_profile(output, fps=30, width=1280, height=720, root=root)
+            self.assertEqual(scene_path.read_text(encoding='utf-8'), '{"keep": true}')
 
 
 class RecordWindowTests(unittest.TestCase):

@@ -5,7 +5,7 @@ import shutil
 import subprocess
 
 APP_ID='io.framedock.App'
-SOURCE_SUFFIXES={'.py','.sh','.md','.json','.png','.svg','.wav'}
+SOURCE_SUFFIXES={'.py','.c','.sh','.md','.json','.png','.svg','.wav'}
 
 def _launcher():
     """Prefer the system RPM launcher, then the per-user installation."""
@@ -107,4 +107,9 @@ def install(autostart=True):
     entry=Path.home()/'.local/share/applications'/f'{APP_ID}.desktop'
     _write(entry,desktop())
     set_autostart(autostart)
+    try:
+        from .kwin import compile_helper, grant_permission
+        grant_permission(compile_helper())
+    except Exception:
+        pass
     return target
