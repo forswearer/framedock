@@ -120,6 +120,14 @@ def pipewire_encoder_ready():
 
 
 def recording_backend(engine='builtin'):
+    # OBS on Wayland asks which screen to share and shows its own errors.
+    # F7 has to start from one key, so Wayland records through KWin instead.
+    if engine == 'obs' and _wayland():
+        if kwinmod.available() and pipewire_encoder_ready():
+            return 'kwin'
+        if _which('gpu-screen-recorder'):
+            return 'gsr'
+        return ''
     if engine == 'obs':
         return 'obs' if obsmod.obs_binary() else ''
     if _wayland() and kwinmod.available() and pipewire_encoder_ready():
@@ -366,9 +374,11 @@ class Recorder(QObject):
             self.error.emit('Запись уже идёт.')
             return
         engine = self.config.get('record_engine', 'builtin')
+        if engine == 'obs' and obsmod.framedock_obs_running():
+            obsmod.stop_framedock_obs()
         backend = recording_backend(engine)
         if not backend:
-            if engine == 'obs':
+            if engine == 'obs' and not _wayland():
                 self.error.emit('Для записи через OBS нужен OBS Studio.')
             else:
                 self.error.emit('Для записи экрана нужен GStreamer с PipeWire. Поставь pipewire-gstreamer и gstreamer1-plugins-good.')
@@ -524,6 +534,12 @@ class Recorder(QObject):
                 client.request('SetCurrentProgramScene', {'sceneName': obsmod.SCENE}, timeout=8)
             except OSError:
                 pass
+            output = self.config.root / 'obs-out'
+            output.mkdir(parents=True, exist_ok=True)
+            try:
+                client.request('SetRecordDirectory', {'recordDirectory': str(output)}, timeout=8)
+            except OSError:
+                pass
             status = {}
             try:
                 status = client.request('GetRecordStatus')
@@ -534,11 +550,8 @@ class Recorder(QObject):
                     client.request('StartRecord', timeout=8)
                 except (OSError, TimeoutError):
                     pass
-            # The screen prompt can sit open while the user clicks. A single
-            # websocket timeout here used to abort the whole start.
-            deadline = time.time() + 45
+            deadline = time.time() + 20
             active = False
-            asked = time.time()
             while time.time() < deadline:
                 try:
                     status = client.request('GetRecordStatus', timeout=4)
@@ -548,12 +561,6 @@ class Recorder(QObject):
                 if status.get('outputActive'):
                     active = True
                     break
-                if time.time() - asked > 3:
-                    try:
-                        client.request('StartRecord', timeout=4)
-                    except (OSError, TimeoutError):
-                        pass
-                    asked = time.time()
                 time.sleep(0.3)
             if not active:
                 raise OSError('OBS did not start recording')

@@ -36,10 +36,19 @@ class RecordHelpersTests(unittest.TestCase):
             self.assertEqual(recording_backend(), '')
 
     def test_obs_engine_needs_obs(self):
-        with patch('framedock.obs.obs_binary', return_value=''):
+        with patch('framedock.record._wayland', return_value=False), \
+             patch('framedock.obs.obs_binary', return_value=''):
             self.assertEqual(recording_backend('obs'), '')
-        with patch('framedock.obs.obs_binary', return_value='/usr/bin/obs'):
+        with patch('framedock.record._wayland', return_value=False), \
+             patch('framedock.obs.obs_binary', return_value='/usr/bin/obs'):
             self.assertEqual(recording_backend('obs'), 'obs')
+
+    def test_obs_engine_on_wayland_records_without_obs(self):
+        with patch('framedock.record._wayland', return_value=True), \
+             patch('framedock.kwin.available', return_value=True), \
+             patch('framedock.record.pipewire_encoder_ready', return_value=True), \
+             patch('framedock.obs.obs_binary', return_value='/usr/bin/obs'):
+            self.assertEqual(recording_backend('obs'), 'kwin')
 
     def test_obs_profile_is_written_for_framedock(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -51,7 +60,10 @@ class RecordHelpersTests(unittest.TestCase):
             self.assertIn('pipewire-screen-capture-source', scene)
             self.assertIn(str(output), (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
             self.assertTrue(settings.get('server_enabled'))
-            self.assertIn('FPSCommon=30', (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
+            profile = (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8')
+            self.assertIn('FPSCommon=30', profile)
+            self.assertIn('RecFormat2=mkv', profile)
+            self.assertIn(str(output), profile)
             self.assertIn('FirstRun=false', (root / 'global.ini').read_text(encoding='utf-8'))
             scene_path = root / 'basic' / 'scenes' / 'FrameDock.json'
             scene_path.write_text('{"keep": true}', encoding='utf-8')

@@ -83,6 +83,12 @@ def ensure_profile(output_dir, fps=60, width=1920, height=1080, root=None):
             _write(global_ini, text.replace('FirstRun=true', 'FirstRun=false'))
         elif 'FirstRun=' not in text:
             _write(global_ini, text.rstrip() + '\nFirstRun=false\n')
+    text = global_ini.read_text(encoding='utf-8', errors='replace')
+    if 'SysTrayMinimizeToTray=' not in text:
+        if '[BasicWindow]' not in text:
+            text = text.rstrip() + '\n\n[BasicWindow]\n'
+        text = text.rstrip() + '\nSysTrayEnabled=true\nSysTrayMinimizeToTray=true\n'
+        _write(global_ini, text)
 
     profile_dir = root / 'basic' / 'profiles' / PROFILE
     _write(profile_dir / 'basic.ini', '\n'.join([
@@ -97,7 +103,7 @@ def ensure_profile(output_dir, fps=60, width=1920, height=1080, root=None):
         '',
         '[SimpleOutput]',
         'FilePath=' + str(output_dir),
-        'RecFormat2=hybrid_mp4',
+        'RecFormat2=mkv',
         'VBitrate=8000',
         'ABitrate=160',
         'Preset=veryfast',
@@ -327,7 +333,7 @@ def launch_obs():
     if not command:
         raise RuntimeError('missing-obs')
     args = command + [
-        '--disable-shutdown-check', '--minimize-to-tray', '--startrecording',
+        '--disable-shutdown-check', '--minimize-to-tray',
         '--profile', PROFILE, '--collection', PROFILE, '--scene', SCENE,
     ]
     return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

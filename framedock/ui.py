@@ -1328,7 +1328,7 @@ class Window(QMainWindow):
         self.record_fps=self.combo([('30','30'),('60','60')],str(self.config.get('record_fps',60)),lambda:self.config.save(record_fps=int(self.record_fps.currentData() or 60)))
         self.setting_row(shots,tr('Кадров в секунду'),tr('30 кадров/с меньше нагружает игру, 60 выглядит плавнее.'),self.record_fps)
         self.record_engine=self.combo([('Встроенная запись','builtin'),('OBS Studio','obs')],self.config.get('record_engine','builtin'),lambda:self.config.save(record_engine=self.record_engine.currentData() or 'builtin'))
-        self.setting_row(shots,tr('Способ записи'),tr('По умолчанию F7 пишет экран сам. OBS запускается скрыто, сохраняет файл и закрывается.'),self.record_engine)
+        self.setting_row(shots,tr('Способ записи'),tr('F7 начинает запись сразу: без окна и без выбора экрана. Звук значит, что запись пошла, второй звук — что файл сохранён.'),self.record_engine)
         start=self.settings_group(v,tr('Запуск'))
         self.autostart=Toggle();self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());self.autostart.toggled.connect(self.apply_autostart)
         self.setting_row(start,tr('Запускать при входе'),tr('FrameDock стартует в трее, горячие клавиши работают сразу.'),self.autostart)
@@ -1910,24 +1910,32 @@ class Window(QMainWindow):
             return self.notice('Предыдущий захват ещё не завершён.')
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
         self._capture_hidden=self.isVisible()
-        if self.config.get('record_engine')=='obs':
-            # OBS opens the system screen prompt itself. Hiding FrameDock
-            # first made that click land nowhere and hid the error.
-            self.notify('Запись через OBS','Если система спросит экран, подтверди его. F7 остановит запись.')
-            self.recorder.start(mode)
-            return
         self.notice('Запускаю запись…')
         if self.isVisible():
             self.hide(); QTimer.singleShot(80,lambda:self.recorder.start(mode))
         else:self.recorder.start(mode)
+    def play_record_sound(self,name):
+        try:
+            from PySide6.QtMultimedia import QSoundEffect
+            attr='record_sound_'+name
+            if not hasattr(self,attr):
+                sound=QSoundEffect(self)
+                sound.setSource(QUrl.fromLocalFile(str(Path(__file__).parent.parent/'assets'/f'record-{name}.wav')))
+                sound.setVolume(.9)
+                setattr(self,attr,sound)
+            getattr(self,attr).play()
+        except Exception:
+            pass
     def recording_started(self):
         self.capture.fast=True
         if getattr(self,'tray',None):self.tray.setToolTip(tr('Идёт запись экрана. F7 останавливает.'))
         self.notice('Идёт запись экрана. F7 останавливает.')
+        self.play_record_sound('start')
     def recording_finished(self,item_id):
         self.capture.fast=False
         if getattr(self,'tray',None):self.tray.setToolTip(tr('Снимки'))
         self.refresh(force=True);self.select_id(item_id)
+        self.play_record_sound('stop')
         if self.config.get('capture_notification'):self.notify('Запись сохранена','Найдёшь его в библиотеке.')
         if getattr(self,'_capture_restore',False):self.bring_forward()
         self._capture_restore=False;self._capture_hidden=False
