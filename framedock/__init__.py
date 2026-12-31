@@ -1,2 +1,2 @@
 """FrameDock — local-first screenshot library and G435 controls."""
-__version__ = '2.21.3'
+__version__ = '2.21.4'

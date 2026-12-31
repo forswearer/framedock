@@ -92,6 +92,53 @@ def gst_encoder():
     return ''
 
 
+def gst_audio_encoder():
+    for name in ('avenc_aac', 'fdkaacenc', 'voaacenc'):
+        if _gst_has(name):
+            return name
+    return ''
+
+
+def _pactl(*args):
+    pactl = _which('pactl')
+    if not pactl:
+        return ''
+    try:
+        result = subprocess.run([pactl, *args], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    if result.returncode != 0:
+        return ''
+    return result.stdout
+
+
+def audio_devices():
+    """Desktop playback and the microphone, the same pair OBS records."""
+    names = []
+    for line in _pactl('list', 'short', 'sources').splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            names.append(parts[1])
+    if not names:
+        return []
+    sink = _pactl('get-default-sink').strip().splitlines()
+    source = _pactl('get-default-source').strip().splitlines()
+    sink = sink[0].strip() if sink else ''
+    source = source[0].strip() if source else ''
+    chosen = []
+    monitor = sink + '.monitor' if sink else ''
+    if monitor in names:
+        chosen.append(monitor)
+    else:
+        for name in names:
+            if name.endswith('.monitor'):
+                chosen.append(name)
+                break
+    if source in names and source not in chosen and not source.endswith('.monitor'):
+        chosen.append(source)
+    return chosen
+
+
 def gst_pipewire_ready():
     return bool(_which('gst-launch-1.0') and _gst_has('pipewiresrc') and gst_encoder())
 
@@ -165,7 +212,10 @@ def video_poster(path, target, size=480):
 
 def _gsr_args(mode, fps, target):
     window = {'region': 'region', 'window': 'focused', 'screen': 'screen'}.get(mode, 'screen')
-    return ['gpu-screen-recorder', '-w', window, '-f', str(fps), '-c', 'mp4', '-o', str(target)]
+    return [
+        'gpu-screen-recorder', '-w', window, '-f', str(fps), '-c', 'mp4',
+        '-a', 'default_output', '-a', 'default_input', '-o', str(target),
+    ]
 
 
 def _spectacle_args(mode, target):
@@ -173,51 +223,100 @@ def _spectacle_args(mode, target):
     return ['spectacle', '--background', '--nonotify', '--record', kind, '--output', str(target)]
 
 
-def _ffmpeg_x11_args(fps, target, encoder):
+def _ffmpeg_video(args, encoder):
+    if encoder == 'h264_vaapi':
+        args += ['-vaapi_device', '/dev/dri/renderD128', '-vf', 'format=nv12,hwupload', '-c:v', encoder]
+    elif encoder in ('h264_nvenc', 'h264_qsv'):
+        args += ['-c:v', encoder, '-preset', 'fast']
+    else:
+        args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
+    return args
+
+
+def _ffmpeg_finish(args, encoder, devices, target):
+    devices = [device for device in devices if device]
+    for device in devices:
+        args += ['-f', 'pulse', '-thread_queue_size', '1024', '-i', device]
+    args = _ffmpeg_video(args, encoder)
+    if len(devices) == 1:
+        args += ['-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k']
+    elif devices:
+        pads = ''.join(f'[{index + 1}:a]' for index in range(len(devices)))
+        args += [
+            '-filter_complex',
+            f'{pads}amix=inputs={len(devices)}:duration=longest:dropout_transition=0[a]',
+            '-map', '0:v:0', '-map', '[a]', '-c:a', 'aac', '-b:a', '160k',
+        ]
+    args += ['-movflags', '+faststart', str(target)]
+    return args
+
+
+def _ffmpeg_x11_args(fps, target, encoder, devices=None):
     display = os.environ.get('DISPLAY') or ':0'
     args = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
             '-f', 'x11grab', '-framerate', str(fps), '-i', display]
-    if encoder == 'h264_vaapi':
-        args += ['-vaapi_device', '/dev/dri/renderD128', '-vf', 'format=nv12,hwupload', '-c:v', encoder]
-    elif encoder in ('h264_nvenc', 'h264_qsv'):
-        args += ['-c:v', encoder, '-preset', 'fast']
-    else:
-        args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
-    args += ['-movflags', '+faststart', str(target)]
-    return args
+    if devices is None:
+        devices = audio_devices()
+    return _ffmpeg_finish(args, encoder, devices, target)
 
 
-def _gst_args(node, fps, target, fd=None):
+def _gst_audio_tail(devices, audio_encoder):
+    encoded = [audio_encoder, 'bitrate=160000', '!', 'aacparse', '!', 'queue', '!', 'mux.']
+    if len(devices) == 1:
+        return [
+            'pulsesrc', f'device={devices[0]}', '!', 'queue', '!',
+            'audioconvert', '!', 'audioresample', '!',
+            'audio/x-raw,rate=48000,channels=2', '!', *encoded,
+        ]
+    tail = [
+        'audiomixer', 'name=mix', 'latency=100000000', '!',
+        'audioconvert', '!', 'audioresample', '!',
+        'audio/x-raw,rate=48000,channels=2', '!', *encoded,
+    ]
+    for device in devices:
+        tail += ['pulsesrc', f'device={device}', '!', 'queue', '!', 'audioconvert', '!', 'mix.']
+    return tail
+
+
+def _gst_args(node, fps, target, fd=None, devices=None):
     encoder = gst_encoder() or 'x264enc'
+    if devices is None:
+        devices = audio_devices()
+    devices = [device for device in devices if device]
+    audio_encoder = gst_audio_encoder() if devices and _gst_has('pulsesrc') else ''
     source = ['pipewiresrc', f'path={int(node)}', 'do-timestamp=true', 'keepalive-time=1000']
     if fd is not None:
         source.insert(1, f'fd={int(fd)}')
-    args = [
-        'gst-launch-1.0', '-e', *source,
-        '!', 'videoconvert', '!', 'videorate', '!', f'video/x-raw,framerate={int(fps)}/1', '!',
+    video = [
+        *source, '!', 'videoconvert', '!', 'videorate', '!',
+        f'video/x-raw,framerate={int(fps)}/1', '!',
     ]
     if encoder == 'vp8enc':
-        args += ['vp8enc', 'deadline=1', '!', 'webmmux', '!']
+        video += ['vp8enc', 'deadline=1', '!']
+        mux = 'webmmux'
     elif encoder == 'openh264enc':
-        args += ['openh264enc', '!', 'h264parse', '!', 'mp4mux', '!']
+        video += ['openh264enc', '!', 'h264parse', '!']
+        mux = 'mp4mux'
     else:
-        args += ['x264enc', 'tune=zerolatency', 'speed-preset=veryfast', f'key-int-max={int(fps) * 2}',
-                 '!', 'h264parse', '!', 'mp4mux', '!']
-    args += ['filesink', f'location={target}']
-    return args
+        video += ['x264enc', 'tune=zerolatency', 'speed-preset=veryfast', f'key-int-max={int(fps) * 2}',
+                  '!', 'h264parse', '!']
+        mux = 'mp4mux'
+    if not audio_encoder or mux != 'mp4mux':
+        return ['gst-launch-1.0', '-e', *video, mux, '!', 'filesink', f'location={target}']
+    return [
+        'gst-launch-1.0', '-e',
+        mux, 'name=mux', '!', 'filesink', f'location={target}',
+        *video, 'queue', '!', 'mux.',
+        *_gst_audio_tail(devices, audio_encoder),
+    ]
 
 
-def _ffmpeg_pipewire_args(node, fps, target, encoder):
+def _ffmpeg_pipewire_args(node, fps, target, encoder, devices=None):
     args = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
             '-f', 'pipewire', '-framerate', str(fps), '-i', str(node)]
-    if encoder == 'h264_vaapi':
-        args += ['-vaapi_device', '/dev/dri/renderD128', '-vf', 'format=nv12,hwupload', '-c:v', encoder]
-    elif encoder in ('h264_nvenc', 'h264_qsv'):
-        args += ['-c:v', encoder, '-preset', 'fast']
-    else:
-        args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
-    args += ['-movflags', '+faststart', str(target)]
-    return args
+    if devices is None:
+        devices = audio_devices()
+    return _ffmpeg_finish(args, encoder, devices, target)
 
 
 class ScreenCast:
@@ -422,7 +521,7 @@ class Recorder(QObject):
             node = self._kwin.node if self._kwin else self._cast.node
             args = _ffmpeg_pipewire_args(node, fps, self.target, pick_encoder() or 'libx264')
         else:
-            args = _ffmpeg_x11_args(fps, self.target, pick_encoder() or 'libx264')
+            args = _ffmpeg_x11_args(fps, self.target, pick_encoder() or 'libx264', devices=audio_devices())
         try:
             self.process = subprocess.Popen(
                 args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

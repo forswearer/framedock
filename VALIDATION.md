@@ -1,10 +1,10 @@
-# Validation — FrameDock 2.21.3
+# Validation — FrameDock 2.21.4
 
 Automated checks were run offscreen. Live KDE capture, tray geometry and physical G435 buttons still need a desktop session.
 
 ## Automated checks
 
-- **120/120 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
+- **122/122 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
 - It covers SQLite storage and migrations, leftover send-state cleanup, import deduplication, tags and collections, OCR indexing/search, notes and UI behavior, favorites, selection mode, the editor, duplicate cleanup, database backups and full snapshot/restore. The notes suite covers JSON persistence, permissions, corrupt-file recovery, search, tags, pinning, the card grid, the editor, checklists and canvas zoom.
 - Extra cases cover mixed bulk tags, capture error/cancel restoring the window, viewer double-click zoom, crop metadata, origin collisions, restore cleanup and malformed `notes.json`.
 - `./check.sh` runs `py_compile` on `framedock/*.py` and `run.py`, the full suite against a private temporary home, shell syntax checks and desktop-entry validation.

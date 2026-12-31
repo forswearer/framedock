@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from framedock.core import Config, Library
 from framedock.obs import ObsClient, ensure_profile
-from framedock.record import Recorder, is_video, recording_backend
+from framedock.record import Recorder, _ffmpeg_x11_args, _gst_args, audio_devices, is_video, recording_backend
 from framedock.ui import Window
 from PySide6.QtWidgets import QApplication
 
@@ -58,6 +58,8 @@ class RecordHelpersTests(unittest.TestCase):
             self.assertTrue((root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').exists())
             scene = (root / 'basic' / 'scenes' / 'FrameDock.json').read_text(encoding='utf-8')
             self.assertIn('pipewire-screen-capture-source', scene)
+            self.assertIn('pulse_output_capture', scene)
+            self.assertIn('pulse_input_capture', scene)
             self.assertIn(str(output), (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
             self.assertTrue(settings.get('server_enabled'))
             profile = (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8')
@@ -69,6 +71,42 @@ class RecordHelpersTests(unittest.TestCase):
             scene_path.write_text('{"keep": true}', encoding='utf-8')
             ensure_profile(output, fps=30, width=1280, height=720, root=root)
             self.assertEqual(scene_path.read_text(encoding='utf-8'), '{"keep": true}')
+            scene_path.write_text(json.dumps({
+                'sources': [{'name': 'Screen', 'id': 'pipewire-screen-capture-source', 'settings': {'RestoreToken': 'kept'}}],
+            }), encoding='utf-8')
+            ensure_profile(output, fps=30, width=1280, height=720, root=root)
+            saved = json.loads(scene_path.read_text(encoding='utf-8'))
+            screen = next(item for item in saved['sources'] if item['id'] == 'pipewire-screen-capture-source')
+            self.assertEqual(screen['settings']['RestoreToken'], 'kept')
+            self.assertIn('pulse_output_capture', {item['id'] for item in saved['sources']})
+
+    def test_audio_devices_are_desktop_monitor_and_microphone(self):
+        listing = '1 sink.monitor PipeWire\n2 mic PipeWire\n'
+        def fake_pactl(*args):
+            if args[:3] == ('list', 'short', 'sources'):
+                return listing
+            if args == ('get-default-sink',):
+                return 'sink\n'
+            if args == ('get-default-source',):
+                return 'mic\n'
+            return ''
+        with patch('framedock.record._pactl', side_effect=fake_pactl):
+            self.assertEqual(audio_devices(), ['sink.monitor', 'mic'])
+
+    def test_recording_pipeline_keeps_desktop_audio(self):
+        with patch('framedock.record.gst_encoder', return_value='x264enc'), \
+             patch('framedock.record.gst_audio_encoder', return_value='avenc_aac'), \
+             patch('framedock.record._gst_has', return_value=True):
+            pipeline = _gst_args(7, 30, '/tmp/clip.mp4', devices=['sink.monitor', 'mic'])
+        self.assertIn('device=sink.monitor', pipeline)
+        self.assertIn('device=mic', pipeline)
+        self.assertIn('audiomixer', pipeline)
+        video_only = _ffmpeg_x11_args(30, '/tmp/clip.mp4', 'libx264', devices=[])
+        self.assertNotIn('-f', [video_only[i] for i, item in enumerate(video_only) if video_only[max(i - 1, 0)] == 'pulse'])
+        with_audio = _ffmpeg_x11_args(30, '/tmp/clip.mp4', 'libx264', devices=['sink.monitor', 'mic'])
+        pulse_at = with_audio.index('-f', with_audio.index('x11grab') + 1)
+        self.assertEqual(with_audio[pulse_at:pulse_at + 2], ['-f', 'pulse'])
+        self.assertLess(with_audio.index('sink.monitor'), with_audio.index('libx264'))
 
     def test_obs_client_keeps_hello_sent_with_the_handshake(self):
         server = socket.socket()

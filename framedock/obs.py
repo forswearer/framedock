@@ -125,6 +125,46 @@ def ensure_profile(output_dir, fps=60, width=1920, height=1080, root=None):
         '',
     ]))
 
+    def _audio_source(name, source_id):
+        return {
+            'prev_ver': 536870914,
+            'name': name,
+            'uuid': str(uuid.uuid4()),
+            'id': source_id,
+            'versioned_id': source_id,
+            'settings': {'device_id': 'default'},
+            'mixers': 255,
+            'sync': 0,
+            'flags': 0,
+            'volume': 1.0,
+            'balance': 0.5,
+            'enabled': True,
+            'muted': False,
+            'push-to-mute': False,
+            'push-to-mute-delay': 0,
+            'push-to-talk': False,
+            'push-to-talk-delay': 0,
+            'hotkeys': {},
+            'deinterlace_mode': 0,
+            'deinterlace_field_order': 0,
+            'monitoring_type': 0,
+            'private_settings': {},
+        }
+
+    def _add_audio_sources(data):
+        sources = data.get('sources') if isinstance(data, dict) else None
+        if not isinstance(sources, list):
+            return False
+        ids = {item.get('id') for item in sources if isinstance(item, dict)}
+        changed = False
+        if 'pulse_output_capture' not in ids and 'pipewire_output_capture' not in ids:
+            sources.append(_audio_source('Desktop Audio', 'pulse_output_capture'))
+            changed = True
+        if 'pulse_input_capture' not in ids and 'pipewire_input_capture' not in ids:
+            sources.append(_audio_source('Mic', 'pulse_input_capture'))
+            changed = True
+        return changed
+
     source_uuid = str(uuid.uuid4())
     scene_uuid = str(uuid.uuid4())
     collection = {
@@ -223,12 +263,18 @@ def ensure_profile(output_dir, fps=60, width=1920, height=1080, root=None):
         'scaling_off_y': 0.0,
         'modules': {},
     }
+    _add_audio_sources(collection)
     scenes = root / 'basic' / 'scenes'
     scenes.mkdir(parents=True, exist_ok=True)
     scene_path = scenes / f'{PROFILE}.json'
     # Keep an existing collection so OBS can reuse the PipeWire restore token.
+    # Audio sources are added beside it; the screen source itself is left alone.
     if not scene_path.exists():
         scene_path.write_text(json.dumps(collection, indent=2), encoding='utf-8')
+    else:
+        existing = _read_json(scene_path)
+        if existing and _add_audio_sources(existing):
+            scene_path.write_text(json.dumps(existing, indent=2), encoding='utf-8')
 
     plugin = root / 'plugin_config' / 'obs-websocket' / 'config.json'
     current = _read_json(plugin)
