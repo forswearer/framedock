@@ -1906,14 +1906,24 @@ class Window(QMainWindow):
     def toggle_recording(self,mode='screen'):
         if self.recorder.busy:
             self.recorder.stop(); return
+        if getattr(self,'_record_arming',False):
+            return
         if self.capture.busy or getattr(self,'region_selector',None) is not None:
             return self.notice('Предыдущий захват ещё не завершён.')
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
         self._capture_hidden=self.isVisible()
         self.notice('Запускаю запись…')
+        # Play the cue before capture starts. The recorder takes desktop
+        # audio, so a beep after start would land in the video.
+        self._record_arming=True
+        self.play_record_sound('start')
         if self.isVisible():
-            self.hide(); QTimer.singleShot(80,lambda:self.recorder.start(mode))
-        else:self.recorder.start(mode)
+            self.hide()
+        def begin():
+            self._record_arming=False
+            if not self.recorder.busy:
+                self.recorder.start(mode)
+        QTimer.singleShot(500,begin)
     def play_record_sound(self,name):
         try:
             from PySide6.QtMultimedia import QSoundEffect
@@ -1930,7 +1940,6 @@ class Window(QMainWindow):
         self.capture.fast=True
         if getattr(self,'tray',None):self.tray.setToolTip(tr('Идёт запись экрана. F7 останавливает.'))
         self.notice('Идёт запись экрана. F7 останавливает.')
-        self.play_record_sound('start')
     def recording_finished(self,item_id):
         self.capture.fast=False
         if getattr(self,'tray',None):self.tray.setToolTip(tr('Снимки'))

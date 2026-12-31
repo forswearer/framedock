@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from PySide6.QtCore import QEventLoop, QTimer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -101,6 +102,8 @@ class RecordHelpersTests(unittest.TestCase):
         self.assertIn('device=sink.monitor', pipeline)
         self.assertIn('device=mic', pipeline)
         self.assertIn('audiomixer', pipeline)
+        self.assertIn('pass=qual', pipeline)
+        self.assertIn('quantizer=18', pipeline)
         video_only = _ffmpeg_x11_args(30, '/tmp/clip.mp4', 'libx264', devices=[])
         self.assertNotIn('-f', [video_only[i] for i, item in enumerate(video_only) if video_only[max(i - 1, 0)] == 'pulse'])
         with_audio = _ffmpeg_x11_args(30, '/tmp/clip.mp4', 'libx264', devices=['sink.monitor', 'mic'])
@@ -203,6 +206,9 @@ class RecordWindowTests(unittest.TestCase):
     def test_record_hotkey_toggles_without_starting_a_screenshot(self):
         with patch.object(self.window.recorder, 'start') as start, patch.object(self.window.capture, 'take') as take:
             self.window.take('record')
+            loop = QEventLoop()
+            QTimer.singleShot(700, loop.quit)
+            loop.exec()
             start.assert_called_once_with('screen')
             take.assert_not_called()
 

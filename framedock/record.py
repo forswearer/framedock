@@ -229,7 +229,7 @@ def _ffmpeg_video(args, encoder):
     elif encoder in ('h264_nvenc', 'h264_qsv'):
         args += ['-c:v', encoder, '-preset', 'fast']
     else:
-        args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
+        args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p']
     return args
 
 
@@ -289,16 +289,17 @@ def _gst_args(node, fps, target, fd=None, devices=None):
         source.insert(1, f'fd={int(fd)}')
     video = [
         *source, '!', 'videoconvert', '!', 'videorate', '!',
-        f'video/x-raw,framerate={int(fps)}/1', '!',
+        f'video/x-raw,format=I420,framerate={int(fps)}/1', '!',
     ]
     if encoder == 'vp8enc':
         video += ['vp8enc', 'deadline=1', '!']
         mux = 'webmmux'
     elif encoder == 'openh264enc':
-        video += ['openh264enc', '!', 'h264parse', '!']
+        video += ['openh264enc', 'bitrate=12000000', '!', 'h264parse', '!']
         mux = 'mp4mux'
     else:
-        video += ['x264enc', 'tune=zerolatency', 'speed-preset=veryfast', f'key-int-max={int(fps) * 2}',
+        # Default x264enc is CBR at 2048 kbit/s, which smears screen text.
+        video += ['x264enc', 'pass=qual', 'quantizer=18', 'speed-preset=veryfast', f'key-int-max={int(fps) * 2}',
                   '!', 'h264parse', '!']
         mux = 'mp4mux'
     if not audio_encoder or mux != 'mp4mux':
