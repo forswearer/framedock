@@ -17,6 +17,7 @@
     <category>Graphics</category>
   </categories>
   <releases>
+    <release version="2.20.0" date="2026-12-31"/>
     <release version="2.19.1" date="2026-12-31"/>
     <release version="2.19.0" date="2026-12-28"/>
     <release version="2.18.0" date="2026-12-28"/>

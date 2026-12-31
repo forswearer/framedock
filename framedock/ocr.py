@@ -65,7 +65,9 @@ def resolve_languages(requested='', executable=None):
     valid = [part for part in wanted if part in installed]
     if valid:
         return '+'.join(valid)
-    preferred = [name for name in ('eng', 'rus') if name in installed]
+    from .i18n import get_language
+    wanted = ('eng', 'ukr', 'rus') if get_language() == 'uk' else ('eng', 'rus')
+    preferred = [name for name in wanted if name in installed]
     if preferred:
         return '+'.join(preferred)
     return installed[0]

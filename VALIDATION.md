@@ -1,10 +1,10 @@
-# Validation — FrameDock 2.19.1
+# Validation — FrameDock 2.20.0
 
 Automated checks were run offscreen. Live KDE capture, tray geometry and physical G435 buttons still need a desktop session.
 
 ## Automated checks
 
-- **107/107 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
+- **114/114 tests pass** with `FRAMEDOCK_HOME=/tmp/... python3 -m unittest discover -s tests -v`.
 - It covers SQLite storage and migrations, leftover send-state cleanup, import deduplication, tags and collections, OCR indexing/search, notes and UI behavior, favorites, selection mode, the editor, duplicate cleanup, database backups and full snapshot/restore. The notes suite covers JSON persistence, permissions, corrupt-file recovery, search, tags, pinning, the card grid, the editor, checklists and canvas zoom.
 - Extra cases cover mixed bulk tags, capture error/cancel restoring the window, viewer double-click zoom, crop metadata, origin collisions, restore cleanup and malformed `notes.json`.
 - `./check.sh` runs `py_compile` on `framedock/*.py` and `run.py`, the full suite against a private temporary home, shell syntax checks and desktop-entry validation.
@@ -13,6 +13,8 @@ Automated checks were run offscreen. Live KDE capture, tray geometry and physica
 
 - **Capture:** KWin ScreenShot2 full-screen capture was previously measured at ~96 ms median (10 runs, PNG quality 85) versus ~680 ms for the Spectacle process path. Region capture freezes the screen under the cursor through `CaptureScreen` when an output name is available; Spectacle remains the fallback.
 - **Clipboard:** images copied in another application are imported through `wl-paste` on Wayland (Qt clipboard fallback elsewhere) and appear in New with source “Clipboard”.
+- **Recording:** F7 starts and stops a screen recording. The file is stored with the screenshots. While recording, a screenshot skips the gallery refresh and OCR until the recording ends.
+- **Language:** English, Russian and Ukrainian are available in Settings. Ukrainian uses the same Russian source keys as the English table.
 - **Shortcuts:** F10 is registered with Shift, Ctrl, Alt, Meta and their common combinations. Actions are re-created with `setShortcut`, not merely `setForeignShortcut`, so physical keys stay active after app restarts. FrameDock temporarily frees Spectacle’s F10/Shift+F10 and KWin’s Ctrl+F10 bindings and restores them on exit. Clipboard paste is **Meta+Shift+V**.
 - **Navigation:** one exclusive view in the sidebar. Library has Recent (week/month/6 months/year), All photos, Unsorted, Favorites and Trash. Collections are a separate exclusive section. Selecting a collection clears the library view and vice versa.
 - **Search:** filename, title, notes, tags and OCR text are matched case-insensitively, including Cyrillic.

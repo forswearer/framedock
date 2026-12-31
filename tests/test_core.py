@@ -16,6 +16,16 @@ class StoreTests(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
     def add(self,name='test.png'):
         path=self.root/name; path.write_bytes(b'image'); return self.db.add(path)
+    def test_recording_is_stored_and_skipped_by_ocr(self):
+        path=self.root/'clip.webm'; path.write_bytes(b'video-bytes')
+        item=self.db.add(path,'recording')
+        self.assertEqual(self.db.get(item)['source'],'recording')
+        self.assertEqual(self.db.ocr_pending(),[])
+        folder=self.root/'shots'; folder.mkdir()
+        old=folder/'Recording_old.mp4'; old.write_bytes(b'video-bytes')
+        import os,time
+        os.utime(old,(time.time()-10,time.time()-10))
+        self.assertEqual(self.db.scan_folder(folder),1)
     def test_new_capture_is_in_library(self):
         item=self.add(); self.assertEqual(self.db.get(item)['status'],'inbox')
         self.assertEqual([r['id'] for r in self.db.rows('all')],[item])
@@ -309,6 +319,8 @@ class ConfigTests(unittest.TestCase):
         set_language('ru')
         self.assertEqual(file_count(1),'1 файл');self.assertEqual(file_count(3),'3 файла');self.assertEqual(file_count(11),'11 файлов')
         self.assertEqual(file_count(21),'21 файл');self.assertEqual(file_count(22),'22 файла')
+        set_language('uk')
+        self.assertEqual(file_count(1),'1 файл');self.assertEqual(file_count(3),'3 файли');self.assertEqual(file_count(11),'11 файлів')
         set_language('en')
     def test_corrupt_settings_are_backed_up_and_recovered(self):
         path=self.root/'settings.json';path.write_text('{not json',encoding='utf-8')
@@ -362,6 +374,8 @@ class ConfigTests(unittest.TestCase):
     def test_language_round_trip(self):
         config=Config(self.root);config.save(language='ru')
         self.assertEqual(Config(self.root).get('language'),'ru')
+        config.save(language='uk')
+        self.assertEqual(Config(self.root).get('language'),'uk')
         config.save(language='xx');self.assertEqual(config.get('language'),'en')
     def test_missing_language_defaults_to_english_without_losing_values(self):
         (self.root/'settings.json').write_text(json.dumps({'theme':'abyss','tile_size':300}),encoding='utf-8')
@@ -372,6 +386,12 @@ class ConfigTests(unittest.TestCase):
     def test_window_geometry_round_trip(self):
         config=Config(self.root);config.save(window_geometry='AQBC')
         self.assertEqual(Config(self.root).get('window_geometry'),'AQBC')
+    def test_record_shortcut_and_fps_defaults(self):
+        config=Config(self.root)
+        self.assertEqual(config.get('shortcuts')['record'],'F7')
+        self.assertEqual(config.get('record_fps'),60)
+        config.save(record_fps=30);self.assertEqual(Config(self.root).get('record_fps'),30)
+        config.save(record_fps=45);self.assertEqual(config.get('record_fps'),60)
 
 class GestureTests(unittest.TestCase):
     def test_single_press_is_delayed(self):

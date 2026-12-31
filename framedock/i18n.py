@@ -1,14 +1,16 @@
 """Small, dependency-free UI translation layer.
 
-English is the default language.  Russian remains fully supported and the
-original Russian string is used as the translation key, which keeps the
-existing code readable and avoids a second set of identifiers.
+English is the default language.  Russian and Ukrainian remain fully
+supported; the original Russian string is used as the translation key,
+which keeps the existing code readable and avoids a second set of identifiers.
 """
 from __future__ import annotations
 
 import re
 
-LANGUAGES = {'en': 'English', 'ru': 'Русский'}
+from .uk import UK, UK_PATTERNS
+
+LANGUAGES = {'en': 'English', 'ru': 'Русский', 'uk': 'Українська'}
 DEFAULT_LANGUAGE = 'en'
 _language = DEFAULT_LANGUAGE
 
@@ -611,6 +613,27 @@ EN = {
     'Горячие клавиши и обновления.': 'Shortcuts and updates.',
     'Восстановление': 'Restoring',
     'Старых полных бэкапов удалено: {count}.': 'Old full backups removed: {count}.',
+    'Запись экрана': 'Screen recording',
+    'Запись (F7)': 'Record (F7)',
+    'Остановить запись': 'Stop recording',
+    'Запись области': 'Record region',
+    'Запись окна': 'Record window',
+    'Запись сохранена': 'Recording saved',
+    'Кадров в секунду': 'Frames per second',
+    '30 кадров/с меньше нагружает игру, 60 выглядит плавнее.': '30 fps is lighter on a game; 60 looks smoother.',
+    'Идёт запись экрана. F7 останавливает.': 'Screen recording is running. F7 stops it.',
+    'Запись уже идёт.': 'A recording is already running.',
+    'Для записи экрана нужен Spectacle, gpu-screen-recorder или ffmpeg.': 'Screen recording needs Spectacle, gpu-screen-recorder or ffmpeg.',
+    'Не удалось начать запись экрана.': 'Could not start screen recording.',
+    'Не удалось сохранить запись.': 'Could not save the recording.',
+    'Запись не сохранилась.': 'The recording was not saved.',
+    'Запись экрана прервалась.': 'Screen recording stopped unexpectedly.',
+    'Запись': 'Recording',
+    'Перетащите файлы сюда': 'Drop files here',
+    'PNG, JPEG, WebP, MP4, WebM или MKV — файлы копируются в папку снимков.': 'PNG, JPEG, WebP, MP4, WebM or MKV — files are copied into the capture folder.',
+    'Видео открывается во внешнем проигрывателе.': 'Videos open in an external player.',
+    'Запись нельзя править как снимок.': 'A recording cannot be edited like a screenshot.',
+    'F10 — весь экран, F9 — область, F8 — с просмотром, F7 — запись, Meta+Shift+V — из буфера.': 'F10 full screen, F9 region, F8 with review, F7 recording, Meta+Shift+V from clipboard.',
 }
 
 # Dynamic Russian messages that cannot be looked up by an exact key.
@@ -648,12 +671,13 @@ def file_count(count) -> str:
         number = int(count or 0)
     except (TypeError, ValueError):
         number = 0
-    if _language == 'ru':
+    if _language in ('ru', 'uk'):
+        one, few, many = ('файл', 'файла', 'файлов') if _language == 'ru' else ('файл', 'файли', 'файлів')
         if number % 10 == 1 and number % 100 != 11:
-            return f'{number} файл'
+            return f'{number} {one}'
         if number % 10 in (2, 3, 4) and number % 100 not in (12, 13, 14):
-            return f'{number} файла'
-        return f'{number} файлов'
+            return f'{number} {few}'
+        return f'{number} {many}'
     return f'{number} file' if number == 1 else f'{number} files'
 
 
@@ -662,10 +686,12 @@ def tr(text) -> str:
     text = str(text)
     if _language == 'ru':
         return text
-    translated = EN.get(text)
+    table = UK if _language == 'uk' else EN
+    patterns = UK_PATTERNS if _language == 'uk' else PATTERNS
+    translated = table.get(text)
     if translated is not None:
         return translated
-    for pattern, replacement in PATTERNS:
+    for pattern, replacement in patterns:
         if pattern.match(text):
             return pattern.sub(replacement, text)
     return text

@@ -70,7 +70,7 @@ def _tool(text, tip, callback, checkable=False, icon=None, object_name='noteTool
 
 
 def _date_label(stamp):
-    locale = QLocale(QLocale.Russian if get_language() == 'ru' else QLocale.English)
+    locale = QLocale({'ru': QLocale.Russian, 'uk': QLocale.Ukrainian}.get(get_language(), QLocale.English))
     moment = QDateTime.fromSecsSinceEpoch(int(stamp or 0))
     pattern = 'd MMM' if moment.date().year() == QDate.currentDate().year() else 'd MMM yyyy'
     return locale.toString(moment, pattern)

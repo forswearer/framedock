@@ -2,10 +2,13 @@
 Type=Application
 Name=FrameDock
 Name[ru]=Снимки
+Name[uk]=Знімки
 GenericName=Screenshot library
 GenericName[ru]=Библиотека снимков
-Comment=Screenshots and local text search
+GenericName[uk]=Бібліотека знімків
+Comment=Screenshots, screen recording and local text search
 Comment[ru]=Снимки и локальный поиск по тексту
+Comment[uk]=Знімки, запис екрана і локальний пошук за текстом
 Exec=/usr/bin/framedock
 Icon=io.framedock.App
 Terminal=false

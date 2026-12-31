@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBo
     QLineEdit,QPlainTextEdit,QComboBox,QListWidget,QListWidgetItem,QAbstractItemView,QStackedWidget,QFrame,QFormLayout,
     QCheckBox,QSpinBox,QFileDialog,QMessageBox,QDialog,QDialogButtonBox,QLayout,QStyledItemDelegate,QStyle,QSystemTrayIcon,QScrollArea,QRubberBand,QGridLayout,QSlider,QColorDialog,QGraphicsOpacityEffect,QInputDialog,QSizePolicy,QProgressDialog)
 from . import __version__
-from .core import Config, Library, APP_ID, IMAGE_EXT, IMPORT_DIRS, load_image, clean_tag_names, COLLECTION_COLORS, restore_snapshot
+from .core import Config, Library, APP_ID, IMAGE_EXT, MEDIA_EXT, IMPORT_DIRS, load_image, clean_tag_names, COLLECTION_COLORS, restore_snapshot
+from .record import Recorder, is_video, video_poster
 from .editor import EditorDialog
 from .notes_ui import NotesPage
 from .i18n import LANGUAGES, get_language, set_language, tr, trf, file_count
@@ -62,7 +63,7 @@ def trusted_g435_script():
             return path
     return None
 
-SOURCE_LABELS={'screenshot':'Снимок','clipboard':'Буфер обмена','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт'}
+SOURCE_LABELS={'screenshot':'Снимок','clipboard':'Буфер обмена','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт','recording':'Запись','folder':'Импорт','crop':'Фрагмент'}
 HEADER_ROLE=Qt.UserRole+1
 # Thumbnails fill their card and are centre-cropped, unless that would cut off
 # more than this share of the image (tall phone shots, ultra-wide panoramas):
@@ -275,8 +276,8 @@ class DropOverlay(QFrame):
         super().__init__(parent);self.setObjectName('dropOverlay');self.setAttribute(Qt.WA_TransparentForMouseEvents);self.hide()
         v=QVBoxLayout(self);v.setContentsMargins(30,30,30,30);v.setSpacing(12);v.setAlignment(Qt.AlignCenter)
         self.icon=QLabel();self.icon.setAlignment(Qt.AlignCenter);v.addWidget(self.icon,0,Qt.AlignHCenter)
-        self.title=label(tr('Перетащите изображения сюда'),'emptyTitle');self.title.setAlignment(Qt.AlignCenter);self.title.setWordWrap(True);v.addWidget(self.title)
-        self.hint=label(tr('PNG, JPEG или WebP — файлы копируются в папку снимков.'),'emptyHint');self.hint.setAlignment(Qt.AlignCenter);self.hint.setWordWrap(True);v.addWidget(self.hint)
+        self.title=label(tr('Перетащите файлы сюда'),'emptyTitle');self.title.setAlignment(Qt.AlignCenter);self.title.setWordWrap(True);v.addWidget(self.title)
+        self.hint=label(tr('PNG, JPEG, WebP, MP4, WebM или MKV — файлы копируются в папку снимков.'),'emptyHint');self.hint.setAlignment(Qt.AlignCenter);self.hint.setWordWrap(True);v.addWidget(self.hint)
     def restyle(self,colors):
         base=QColor(colors['bg']);base.setAlpha(255)
         self.setStyleSheet(f'''QFrame#dropOverlay {{ background:rgba({base.red()},{base.green()},{base.blue()},{base.alpha()}); border:2px dashed {colors['accent']}; border-radius:19px; }}''')
@@ -364,6 +365,12 @@ class Cards(QStyledItemDelegate):
             p.setFont(self.window.card_meta_font);p.setPen(c['muted_brush'])
             meta=p.fontMetrics().elidedText(' · '.join(extra),Qt.ElideRight,int(rest))
             p.drawText(QRectF(label_rect.right()-rest,label_rect.y(),rest,label_rect.height()),Qt.AlignVCenter,meta)
+        if is_video(row['path']):
+            p.setPen(Qt.NoPen);p.setBrush(QColor(12,14,20,180))
+            play=QRectF(ir.center().x()-16,ir.center().y()-16,32,32)
+            p.drawEllipse(play)
+            p.setBrush(QColor(c['text']))
+            path=QPainterPath();path.moveTo(play.center().x()-5,play.center().y()-8);path.lineTo(play.center().x()+8,play.center().y());path.lineTo(play.center().x()-5,play.center().y()+8);path.closeSubpath();p.drawPath(path)
         if row.get('favorite'):
             star=self.window.card_star
             p.drawPixmap(QPointF(r.right()-31,r.bottom()-31),star)
@@ -413,6 +420,8 @@ class Window(QMainWindow):
         QPixmapCache.setCacheLimit(128*1024)
         self.prepare_thumbnail_cache()
         self.capture=Capture(config,library);self.capture.finished.connect(self.captured);self.capture.error.connect(self.capture_failed);self.capture.cancelled.connect(self.capture_cancelled);self.region_selector=None
+        self.recorder=Recorder(config,library);self.recorder.started.connect(self.recording_started);self.recorder.finished.connect(self.recording_finished);self.recorder.error.connect(self.recording_failed)
+        self._refresh_after_recording=False
         self.root=Backdrop(self);self.setCentralWidget(self.root);layout=QHBoxLayout(self.root);layout.setContentsMargins(16,16,24,16);layout.setSpacing(26)
         rail=QFrame();rail.setObjectName('rail');rail.setFixedWidth(70);nav=QVBoxLayout(rail);nav.setContentsMargins(10,18,10,14);nav.setSpacing(12)
         self.rail_logo=QLabel();self.rail_logo.setAlignment(Qt.AlignCenter);self.rail_logo.setFixedSize(48,48);self.rail_logo.setPixmap(icon(40).pixmap(40,40));self.rail_logo.setToolTip('FrameDock');nav.addWidget(self.rail_logo);nav.addSpacing(22)
@@ -650,7 +659,7 @@ class Window(QMainWindow):
         return time.strftime('%Y-%m-%d',time.localtime(created))
     def day_label(self,created):
         date=QDateTime.fromSecsSinceEpoch(int(created)).date()
-        locale=QLocale(QLocale.Russian if get_language()=='ru' else QLocale.English)
+        locale=QLocale({'ru':QLocale.Russian,'uk':QLocale.Ukrainian}.get(get_language(),QLocale.English))
         text=locale.toString(date,'d MMMM yyyy')
         today=QDate.currentDate()
         if date==today:return tr('Сегодня')+' · '+text
@@ -1117,6 +1126,10 @@ class Window(QMainWindow):
         if key in self.thumbnail_pending or key in self.thumbnail_failures or self._closing_thumbnails:return QPixmap()
         self.thumbnail_pending.add(key)
         def load():
+            if is_video(path):
+                if video_poster(path,target,max(self.thumbnail_size.width(),480)):
+                    return QImage(str(target))
+                return QImage()
             reader=QImageReader(path);reader.setAutoTransform(True);size=reader.size()
             if size.isValid():reader.setScaledSize(cover_size(size,self.thumbnail_size))
             image=reader.read()
@@ -1151,6 +1164,10 @@ class Window(QMainWindow):
         self.capture_menu.addAction(tr('Область (F9)'),lambda:self.take('region'))
         self.capture_menu.addAction(tr('Активное окно'),lambda:self.take('window'))
         self.capture_menu.addAction(tr('Из буфера (Meta+Shift+V)'),lambda:self.take('clipboard'))
+        self.capture_menu.addSeparator()
+        self.capture_menu.addAction(tr('Запись (F7)'),lambda:self.take('record'))
+        self.capture_menu.addAction(tr('Запись области'),lambda:self.take('record_region'))
+        self.capture_menu.addAction(tr('Запись окна'),lambda:self.take('record_window'))
         self.capture_menu.addSeparator()
         self.capture_menu.addAction(tr('Настройки снимков…'),lambda:self.show_page('settings'))
         capture_button=QToolButton();capture_button.setObjectName('shotButton');capture_button.setText(tr('Снимок'));capture_button.setToolTip(tr('Снимок экрана (F10, работает с Shift и Ctrl)'));capture_button.setCursor(Qt.PointingHandCursor);capture_button.setPopupMode(QToolButton.MenuButtonPopup);capture_button.setMenu(self.capture_menu);capture_button.setMinimumWidth(150);capture_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon);capture_button.setIconSize(QSize(18,18));self.capture_button=capture_button;capture_button.clicked.connect(lambda checked=False:self.take('capture'))
@@ -1302,11 +1319,13 @@ class Window(QMainWindow):
         self.setting_row(shots,tr('Звук затвора'),tr('Короткий щелчок, когда снимок сохранён.'),self.sound)
         self.capture_notifications=Toggle();self.capture_notifications.setChecked(self.config.get('capture_notification'));self.capture_notifications.toggled.connect(lambda value:self.config.save(capture_notification=bool(value)))
         self.setting_row(shots,tr('Уведомление о снимке'),tr('Системное уведомление после каждого снимка.'),self.capture_notifications)
+        self.record_fps=self.combo([('30','30'),('60','60')],str(self.config.get('record_fps',60)),lambda:self.config.save(record_fps=int(self.record_fps.currentData() or 60)))
+        self.setting_row(shots,tr('Кадров в секунду'),tr('30 кадров/с меньше нагружает игру, 60 выглядит плавнее.'),self.record_fps)
         start=self.settings_group(v,tr('Запуск'))
         self.autostart=Toggle();self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());self.autostart.toggled.connect(self.apply_autostart)
         self.setting_row(start,tr('Запускать при входе'),tr('FrameDock стартует в трее, горячие клавиши работают сразу.'),self.autostart)
         keys=self.settings_group(v,tr('Горячие клавиши'))
-        self.setting_row(keys,tr('Клавиши снимков'),tr('F10 — весь экран, F9 — область, F8 — с просмотром, Meta+Shift+V — из буфера.'),button(tr('Настроить в KDE'),lambda:QProcessStart('systemsettings',['kcm_keys'])))
+        self.setting_row(keys,tr('Клавиши снимков'),tr('F10 — весь экран, F9 — область, F8 — с просмотром, F7 — запись, Meta+Shift+V — из буфера.'),button(tr('Настроить в KDE'),lambda:QProcessStart('systemsettings',['kcm_keys'])))
         v.addStretch()
     def make_appearance_settings(self):
         v=self.settings_page('appearance',tr('Оформление'),tr('Тема, акцентный цвет и размер карточек.'))
@@ -1429,6 +1448,8 @@ class Window(QMainWindow):
         self.ocr_status.setText(text)
     def start_ocr_index(self,force=False):
         if not getattr(self,'services',True) or self.ocr_indexing:return
+        if self.recording():
+            self._refresh_after_recording=True;return
         if not self.config.get('ocr_enabled') or not self.library.ocr_available():
             self.update_ocr_status();return
         if force:
@@ -1471,6 +1492,8 @@ class Window(QMainWindow):
         if wanted-current:watcher.addPaths(sorted(wanted-current))
     def scan_folder(self):
         self.watch_captures()
+        if self.recording():
+            self._refresh_after_recording=True;return
         if self.scan_active:
             # A scan is already running; look again once it is done.
             if getattr(self,'watch_debounce',None):self.watch_debounce.start()
@@ -1484,7 +1507,7 @@ class Window(QMainWindow):
         for url in mime.urls():
             if not url.isLocalFile():continue
             path=url.toLocalFile()
-            if path and Path(path).suffix.lower() in IMAGE_EXT:paths.append(path)
+            if path and Path(path).suffix.lower() in MEDIA_EXT:paths.append(path)
         return paths
     def gallery_active(self):
         return self.stack.currentIndex()==self.pages.get('gallery')
@@ -1771,7 +1794,8 @@ class Window(QMainWindow):
             self.description.setPlainText(notes);self.notes_count.setText(f'{len(notes)} / 4096');self.notes_clear.setEnabled(bool(notes));self.notes_status.setText(tr('Черновик не сохранён') if row['id'] in self.notes_drafts else '')
             favorite=bool(row.get('favorite'));self.favorite_button.setChecked(favorite);self.favorite_button.setToolTip(tr('Убрать из избранного') if favorite else tr('В избранное'))
             source_url=row.get('source_url') or '';self.source_link.setVisible(bool(source_url));self.source_link.setToolTip(source_url)
-            self.edit_button.setEnabled(True);self.crop_button.setEnabled(True);self.copy_text_button.setEnabled(bool(row.get('ocr_snippet')))
+            video=is_video(row['path'])
+            self.edit_button.setEnabled(not video);self.crop_button.setEnabled(not video);self.copy_text_button.setEnabled(bool(row.get('ocr_snippet')) and not video)
             self.trash_button.setEnabled(True);self.trash_button.setToolTip(tr('Восстановить') if self.active_view=='trash' else tr('В корзину'))
             text=(row.get('ocr_snippet') or '').strip();self.ocr_label.setText(trf('Текст: {value}',value=text) if text else '');self.ocr_label.setVisible(bool(text))
             self.tags_edit.setPlaceholderText(tr('Теги через запятую'));self.tags_edit.setEnabled(True);self._tags_dirty=False
@@ -1843,9 +1867,13 @@ class Window(QMainWindow):
         title=tr(title);text=tr(text)
         if self.tray and self.tray.isVisible(): self.tray.showMessage(title,text,QSystemTrayIcon.Information,3000)
         elif self.isVisible(): self.notice(f'{title}: {text}')
+    def recording(self):
+        return bool(getattr(self,'recorder',None) and self.recorder.busy)
     def take(self,mode='capture'):
         if mode=='clipboard':
             self.import_clipboard(); return
+        if mode in ('record','record_region','record_window'):
+            self.toggle_recording({'record':'screen','record_region':'region','record_window':'window'}[mode]); return
         if mode=='region':
             self.start_region_capture(); return
         if getattr(self,'region_selector',None) is not None:
@@ -1856,11 +1884,45 @@ class Window(QMainWindow):
             return self.notice('Предыдущий захват ещё не завершён.')
         # Never include FrameDock itself in a capture, even when it is visible
         # but not the active window (for example after a global shortcut).
+        self._capture_restore=bool(self.isVisible() and self.isActiveWindow()) and not self.recording()
+        self._capture_hidden=self.isVisible()
+        self.capture.fast=self.recording()
+        if self.isVisible():
+            # A recording already owns the compositor path; skip the extra wait
+            # when the window is only in the tray.
+            delay=0 if self.recording() else 80
+            self.hide(); QTimer.singleShot(delay,lambda:self.capture.take(mode))
+        else:self.capture.take(mode)
+    def toggle_recording(self,mode='screen'):
+        if self.recorder.busy:
+            self.recorder.stop(); return
+        if self.capture.busy or getattr(self,'region_selector',None) is not None:
+            return self.notice('Предыдущий захват ещё не завершён.')
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
         self._capture_hidden=self.isVisible()
         if self.isVisible():
-            self.hide(); QTimer.singleShot(80,lambda:self.capture.take(mode))
-        else:self.capture.take(mode)
+            self.hide(); QTimer.singleShot(80,lambda:self.recorder.start(mode))
+        else:self.recorder.start(mode)
+    def recording_started(self):
+        self.capture.fast=True
+        if getattr(self,'tray',None):self.tray.setToolTip(tr('Идёт запись экрана. F7 останавливает.'))
+        self.notice('Идёт запись экрана. F7 останавливает.')
+    def recording_finished(self,item_id):
+        self.capture.fast=False
+        if getattr(self,'tray',None):self.tray.setToolTip(tr('Снимки'))
+        self.refresh(force=True);self.select_id(item_id)
+        if self.config.get('capture_notification'):self.notify('Запись сохранена','Найдёшь его в библиотеке.')
+        if getattr(self,'_capture_restore',False):self.bring_forward()
+        self._capture_restore=False;self._capture_hidden=False
+        if getattr(self,'_refresh_after_recording',False):
+            self._refresh_after_recording=False;self.scan_folder();self.start_ocr_index()
+    def recording_failed(self,text):
+        self.capture.fast=False
+        if getattr(self,'tray',None):self.tray.setToolTip(tr('Снимки'))
+        if getattr(self,'_capture_hidden',False) or getattr(self,'_capture_restore',False):
+            self.bring_forward()
+        self._capture_restore=False;self._capture_hidden=False
+        self.notice(text,error=True)
     def start_region_capture(self):
         if self.region_selector is not None:
             self.region_selector.raise_();self.region_selector.activateWindow();return
@@ -1891,13 +1953,14 @@ class Window(QMainWindow):
         folder.mkdir(parents=True,exist_ok=True)
         target=folder/('Region_'+QDateTime.currentDateTime().toString('HH-mm-ss-zzz')+'_'+uuid.uuid4().hex[:6]+'.png')
         from PySide6.QtGui import QImageWriter
-        writer=QImageWriter(str(target),b'png');writer.setQuality(85)
+        writer=QImageWriter(str(target),b'png');writer.setQuality(100 if self.recording() else 85)
         if not writer.write(image):
             self.capture_failed('Не удалось сохранить фрагмент.');return
         item_id=self.library.add(target,'screenshot')
-        self.refresh(force=True)
+        if self.recording():self._refresh_after_recording=True
+        else:self.refresh(force=True)
         if self.config.get('capture_notification'):self.notify('Фрагмент сохранён','Сохранено в неразобранных.')
-        if self._capture_restore:self.bring_forward()
+        if self._capture_restore and not self.recording():self.bring_forward()
         self._capture_restore=False;self._capture_hidden=False
     def _region_cancelled(self):
         self.region_selector=None
@@ -1996,8 +2059,9 @@ class Window(QMainWindow):
         if self.config.get('capture_notification'):self.notify('Изображение вставлено','Сохранено в неразобранных.')
         return item_id
     def captured(self,item_id,review):
-        self.refresh(force=True)
-        if self.config.get('sound'):
+        if self.recording():self._refresh_after_recording=True
+        else:self.refresh(force=True)
+        if self.config.get('sound') and not self.recording():
             try:
                 from PySide6.QtMultimedia import QSoundEffect
                 if not hasattr(self,'click_sound'):
@@ -2005,9 +2069,9 @@ class Window(QMainWindow):
                 self.click_sound.play()
             except Exception: pass
         if self.config.get('capture_notification'): self.notify('Снимок сохранён','Найдёшь его в библиотеке.')
-        if review:
+        if review and not self.recording():
             self.show_gallery('all'); self.select_id(item_id); self.bring_forward()
-        elif getattr(self,'_capture_restore',False):
+        elif getattr(self,'_capture_restore',False) and not self.recording():
             self.bring_forward()
         self._capture_restore=False;self._capture_hidden=False
     def capture_failed(self,text):
@@ -2042,8 +2106,11 @@ class Window(QMainWindow):
         elif self.selected:item_id=self.selected[0]
         else:return
         if getattr(self,'viewer',None) is not None:return
+        current=self.library.get(item_id)
+        if current and is_video(current['path']):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(current['path']));return
         cards=[self.grid.item(i).data(Qt.UserRole) for i in range(self.grid.count())]
-        cards=[row for row in cards if row]
+        cards=[row for row in cards if row and not is_video(row['path'])]
         paths=[row['path'] for row in cards]
         index=next((i for i,row in enumerate(cards) if row['id']==item_id),0)
         viewer=ImageViewer(self,paths,index,ids=[row['id'] for row in cards],can_trash=self.active_view!='trash',source_rect=self.card_rect_for(item_id,self.root))
@@ -2090,7 +2157,10 @@ class Window(QMainWindow):
         menu.exec(event.globalPos())
     def copy_image(self):
         if not self.selected:return
-        image=load_image(self.library.get(self.selected[0])['path'])
+        path=self.library.get(self.selected[0])['path']
+        if is_video(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path));return
+        image=load_image(path)
         if image.isNull(): return self.notice('Файл не найден')
         QApplication.clipboard().setImage(image); self.notice('Изображение в буфере обмена')
     def copy_ocr_text(self):
@@ -2115,6 +2185,7 @@ class Window(QMainWindow):
         if len(self.selected)!=1:return self.notice('Выбери один снимок для редактора.')
         row=self.library.get(self.selected[0])
         if not row:return
+        if is_video(row['path']):return self.notice('Запись нельзя править как снимок.')
         dialog=EditorDialog(row['path'],self.config,self.library,self)
         if dialog.exec()==QDialog.Accepted and dialog.saved_id:
             if row.get('collection_id'):self.library.set_collection([dialog.saved_id],row['collection_id'])
@@ -2126,7 +2197,9 @@ class Window(QMainWindow):
         self.selected=[row['id']];self.edit_image()
     def crop(self):
         if len(self.selected)!=1:return self.notice('Выбери один снимок для обрезки.')
-        row=self.library.get(self.selected[0]); dialog=QDialog(self); dialog.setWindowTitle(tr('Обрезать · оригинал сохранится')); dialog.resize(960,660); dialog.setWindowIcon(self.windowIcon())
+        row=self.library.get(self.selected[0])
+        if row and is_video(row['path']):return self.notice('Запись нельзя править как снимок.')
+        dialog=QDialog(self); dialog.setWindowTitle(tr('Обрезать · оригинал сохранится')); dialog.resize(960,660); dialog.setWindowIcon(self.windowIcon())
         v=QVBoxLayout(dialog); v.setContentsMargins(20,18,20,18); v.setSpacing(14); v.addWidget(label(tr('Выдели нужный фрагмент мышью. Будет создана отдельная копия.'),'muted'))
         canvas=CropCanvas(row['path']); canvas.set_accent(self.colors['accent']); v.addWidget(canvas,1)
         buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject)
@@ -2317,13 +2390,14 @@ class Window(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self.tray=None;self.tray_available=False;return
         self.tray=QSystemTrayIcon(icon(),self);self.tray.setToolTip(tr('Снимки'));menu=QMenu()
-        menu.addAction(tr('Открыть'),self.bring_forward);menu.addSeparator();menu.addAction(tr('Снимок'),lambda:self.take('capture'));menu.addAction(tr('Фрагмент'),lambda:self.take('region'));menu.addAction(tr('Вставить из буфера'),lambda:self.take('clipboard'))
+        menu.addAction(tr('Открыть'),self.bring_forward);menu.addSeparator();menu.addAction(tr('Снимок'),lambda:self.take('capture'));menu.addAction(tr('Фрагмент'),lambda:self.take('region'));menu.addAction(tr('Запись (F7)'),lambda:self.take('record'));menu.addAction(tr('Вставить из буфера'),lambda:self.take('clipboard'))
         menu.addSeparator();menu.addAction(tr('Перезапустить'),self.restart);menu.addAction(tr('Выход'),self.quit);self.tray.setContextMenu(menu);self.tray.show()
         self.tray_available=QSystemTrayIcon.isSystemTrayAvailable()
         self.tray.activated.connect(lambda reason:self.bring_forward() if reason==QSystemTrayIcon.Trigger else None)
     def restart(self):self._restart_requested=True;self.quit()
     def quit(self):
         if getattr(self,'notes_page',None):self.notes_page.save_on_exit()
+        if getattr(self,'recorder',None) and self.recorder.busy:self.recorder.stop()
         self.flush_metadata();self.save_geometry();self.timer.stop();self._closing_thumbnails=True;self.thumbnail_pool.clear()
         if hasattr(self,'headset'):
             self.scan_timer.stop();self.headset.stop();self.shortcuts.close();self.hide();self.shutdown_timer=QTimer(self)

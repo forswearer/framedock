@@ -604,3 +604,13 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(trf('Ничего не совпало с «{query}».',query='abc'),'Nothing matches “abc”.')
         self.assertEqual(trf('Выбрано: {count}',count=3),'Selected: 3')
         self.assertEqual(trf('{count} снимков',count=2),'2 screenshots')
+    def test_ukrainian_language_is_saved_and_applied_after_restart(self):
+        self.config.save(language='uk');self.window=Window(self.config,self.lib,services=False)
+        self.assertEqual(self.window.windowTitle(),'Знімки')
+        self.assertEqual(self.window.edit_button.toolTip(),'Редагувати')
+        self.assertEqual(self.window.language.currentData(),'uk')
+        self.assertEqual(get_language(),'uk')
+        self.assertEqual(tr('Запись (F7)'),'Запис (F7)')
+        self.assertEqual(trf('Выбрано: {count}',count=3),'Вибрано: 3')
+        self.window.language.setCurrentIndex(self.window.language.findData('en'))
+        self.assertEqual(Config(self.config.root).get('language'),'en')

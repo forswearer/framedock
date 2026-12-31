@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.19.1
+Version:        2.20.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
@@ -13,6 +13,8 @@ Recommends:     python3-dbus
 Recommends:     wl-clipboard
 Recommends:     python3-evdev
 Recommends:     spectacle
+Recommends:     ffmpeg
+Recommends:     tesseract-langpack-ukr
 Recommends:     wireplumber
 Recommends:     pulseaudio-utils
 BuildRequires:  desktop-file-utils
@@ -22,7 +24,8 @@ FrameDock is a local-first screenshot library for Fedora KDE. It keeps
 screenshots in SQLite and recognizes text on screenshots locally with Tesseract so the gallery can be searched by words
 visible in the image.
 
-The interface is English by default, with Russian under Settings -> Advanced.
+The interface is English by default, with Russian and Ukrainian under Settings -> Advanced.
+F7 starts and stops a screen recording.
 The package includes automatic database backups, tags, duplicate detection,
 storage cleanup, an in-window viewer, and optional Logitech G435 controls.
 
@@ -55,6 +58,13 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Thu Dec 31 2026 FrameDock <framedock@localhost> - 2.20.0-1
+- Add Ukrainian as an interface language.
+- Record the screen, a region or a window with F7 and keep the file
+  in the same library as screenshots.
+- Prefer hardware encoding and skip gallery, OCR and thumbnail work
+  while a recording is running so screenshots cost less during capture.
+
 * Thu Dec 31 2026 FrameDock <framedock@localhost> - 2.19.1-1
 - Bring the window back after a failed or cancelled capture.
 - Keep mixed tags when applying the bulk tag editor.

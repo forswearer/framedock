@@ -14,6 +14,8 @@ from pathlib import Path
 
 APP_ID = 'io.framedock.App'
 IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.webp'}
+VIDEO_EXT = {'.mp4', '.webm', '.mkv'}
+MEDIA_EXT = IMAGE_EXT | VIDEO_EXT
 TAG_MAX_LENGTH = 32
 TAG_MAX_COUNT = 50
 COLLECTION_MAX_LENGTH = 48
@@ -23,6 +25,8 @@ AUTO_BACKUP_PREFIX = 'FrameDock-full-'
 AUTO_BACKUP_INTERVALS = (0, 1, 7, 30)
 COLLECTION_COLORS = ['#e8b06a', '#5fd0c0', '#8ab4f8', '#f08a8a', '#c49af0', '#a8d08d', '#f2c94c', '#9aa3ad']
 CAPTURE_SCOPES = {'fullscreen', 'current', 'activewindow'}
+RECORD_FPS = {30, 60}
+UI_LANGUAGES = {'en', 'ru', 'uk'}
 SORT_ORDERS = {'newest', 'oldest'}
 MEDIA_ACTIONS = {'Next', 'Previous', 'PlayPause', 'Volume', 'None'}
 IMPORT_DIRS = {'Импорт', 'Import', 'Hub'}
@@ -41,8 +45,9 @@ DEFAULTS = {
         'capture_ctrl_shift': 'Ctrl+Shift+F10', 'capture_alt': 'Alt+F10',
         'capture_shift_alt': 'Shift+Alt+F10',
         'capture_meta': 'Meta+F10', 'region': 'F9', 'review': 'F8',
-        'clipboard': 'Meta+Shift+V',
+        'clipboard': 'Meta+Shift+V', 'record': 'F7',
     },
+    'record_fps': 60,
     'recent_days': 30, 'language': 'en', 'window_geometry': '',
     'ocr_enabled': True, 'ocr_languages': '',
 }
@@ -381,7 +386,11 @@ class Config:
         try: recent_days=int(data.get('recent_days',30))
         except (TypeError,ValueError): recent_days=30
         data['recent_days'] = recent_days if recent_days in (7,30,180,365) else 30
-        data['language'] = 'ru' if str(data.get('language', '')).strip().lower() == 'ru' else 'en'
+        language = str(data.get('language', '')).strip().lower()
+        data['language'] = language if language in UI_LANGUAGES else DEFAULTS['language']
+        data['record_fps'] = _as_int(data.get('record_fps'), DEFAULTS['record_fps'], 30, 60)
+        if data['record_fps'] not in RECORD_FPS:
+            data['record_fps'] = DEFAULTS['record_fps']
         languages = _as_text(data.get('ocr_languages')).replace(',', '+').replace(' ', '')
         data['ocr_languages'] = languages if re.fullmatch(r'[a-z0-9_+]{0,64}', languages) else ''
         data['window_geometry'] = _as_text(data.get('window_geometry'))
@@ -744,6 +753,13 @@ class Library:
                     raise ValueError('Этот файл уже есть в библиотеке.')
             db.execute('INSERT INTO images(id,path,name,created,source,status,origin) VALUES(?,?,?,?,?,?,?)',
                        (item_id, str(path), path.name, created or path.stat().st_mtime, source, status, origin))
+        if path.suffix.lower() in VIDEO_EXT:
+            # Recordings have no screenshot text; mark them indexed so OCR stays idle.
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = 0
+            self.ocr_save(item_id, '', source_mtime=mtime)
         return item_id
     def _attach_tags(self, db, rows):
         if not rows:
@@ -1092,6 +1108,8 @@ class Library:
             )]
         pending = []
         for row in rows:
+            if Path(row['path']).suffix.lower() in VIDEO_EXT:
+                continue
             try:
                 mtime = Path(row['path']).stat().st_mtime
             except OSError:
@@ -1323,14 +1341,18 @@ class Library:
         with self.connect() as db:
             known = {r[0] for r in db.execute('SELECT path FROM images')}
         for path in Path(folder).rglob('*'):
-            if path.is_symlink() or not path.is_file() or path.name.startswith('.') or path.suffix.lower() not in IMAGE_EXT:
+            suffix = path.suffix.lower()
+            if path.is_symlink() or not path.is_file() or path.name.startswith('.') or suffix not in MEDIA_EXT:
                 continue
             if any(part in IMPORT_DIRS for part in path.relative_to(folder).parts[:-1]):
                 continue
             resolved = str(path.resolve())
             if resolved in known or path.stat().st_mtime > time.time()-2:
                 continue
-            if QImageReader(str(path)).canRead():
+            if suffix in VIDEO_EXT:
+                if path.stat().st_size > 0:
+                    self.add(path, 'folder'); count += 1
+            elif QImageReader(str(path)).canRead():
                 self.add(path, 'folder'); count += 1
         return count
     def import_folder(self, source, destination, status='inbox'):
@@ -1369,7 +1391,8 @@ class Library:
             path = Path(raw)
             temp = None
             try:
-                if path.is_symlink() or not path.is_file() or path.suffix.lower() not in IMAGE_EXT:
+                suffix = path.suffix.lower()
+                if path.is_symlink() or not path.is_file() or suffix not in MEDIA_EXT:
                     result['failed'] += 1
                     continue
                 resolved = path.resolve()
@@ -1381,7 +1404,11 @@ class Library:
                     if db.execute('SELECT 1 FROM images WHERE path=?', (str(resolved),)).fetchone():
                         result['skipped'] += 1
                         continue
-                if not QImageReader(str(resolved)).canRead():
+                if suffix in VIDEO_EXT:
+                    if resolved.stat().st_size <= 0:
+                        result['failed'] += 1
+                        continue
+                elif not QImageReader(str(resolved)).canRead():
                     result['failed'] += 1
                     continue
                 if resolved.is_relative_to(root):

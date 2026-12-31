@@ -10,6 +10,18 @@ from PySide6.QtDBus import QDBusConnection, QDBusMessage
 from .core import Gesture, APP_ID
 from .i18n import tr
 
+_SESSION_BUS = None
+
+
+def _session_bus():
+    """Keep one D-Bus connection: a new SessionBus() on every shot is wasted work."""
+    global _SESSION_BUS
+    import dbus
+    if _SESSION_BUS is None:
+        _SESSION_BUS = dbus.SessionBus()
+    return _SESSION_BUS
+
+
 def kwin_capture(scope='workspace', screen=None):
     """Capture through KWin ScreenShot2 and return a QImage.
 
@@ -19,7 +31,7 @@ def kwin_capture(scope='workspace', screen=None):
     """
     import dbus, os
     from PySide6.QtGui import QImage
-    bus=dbus.SessionBus()
+    bus=_session_bus()
     obj=bus.get_object('org.kde.KWin','/org/kde/KWin/ScreenShot2')
     iface=dbus.Interface(obj,'org.kde.KWin.ScreenShot2')
     options={'include-cursor':dbus.Boolean(False),'native-resolution':dbus.Boolean(True)}
@@ -72,7 +84,7 @@ class Capture(QObject):
     kwin_failed=Signal()
     def __init__(self,config,library):
         super().__init__(); self.config=config; self.library=library; self.process=None
-        self._busy=False; self.mode='capture'; self.review=False
+        self._busy=False; self.mode='capture'; self.review=False; self.fast=False
         self.target=None; self.temp=None
         self.file_ready.connect(self._finish_file)
         self.kwin_failed.connect(self._fallback)
@@ -98,7 +110,10 @@ class Capture(QObject):
             from PySide6.QtGui import QImageWriter
             image=self._kwin_image(mode)
             if image is None or image.isNull(): raise RuntimeError('empty image')
-            writer=QImageWriter(str(self.temp),b'png'); writer.setQuality(85)
+            writer=QImageWriter(str(self.temp),b'png')
+            # PNG quality 100 skips zlib work. Use it while a recording is
+            # running so the shot costs as little compositor time as possible.
+            writer.setQuality(100 if self.fast else 85)
             if not writer.write(image): raise RuntimeError('save failed')
         except Exception:
             self.kwin_failed.emit(); return
@@ -191,6 +206,7 @@ class Shortcuts(QObject):
                 'capture_alt':'Сохранить весь экран (Alt+F10)','capture_shift_alt':'Сохранить весь экран (Shift+Alt+F10)','capture_meta':'Сохранить весь экран (Meta+F10)',
                 'region':'Сохранить фрагмент','review':'Снимок с просмотром',
                 'clipboard':'Вставить изображение из буфера',
+                'record':'Запись экрана',
             }
             legacy={'region':{'Shift+F10'},'review':{'Ctrl+F10'},'clipboard':{'Ctrl+Alt+F10','Ctrl+C+F10'}}
             failures=[]
