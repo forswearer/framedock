@@ -212,6 +212,19 @@ class RecordWindowTests(unittest.TestCase):
             start.assert_called_once_with('screen')
             take.assert_not_called()
 
+    def test_second_f7_plays_the_stop_cue_before_the_file_is_saved(self):
+        self.window.recorder.process = object()
+        with patch.object(self.window.recorder, 'stop') as stop, patch.object(self.window, 'play_record_sound') as play:
+            self.window.take('record')
+            stop.assert_called_once()
+            play.assert_called_once_with('stop')
+        self.window.recorder.process = None
+
+    def test_saved_recording_does_not_play_the_stop_cue_again(self):
+        with patch.object(self.window, 'play_record_sound') as play, patch.object(self.window, 'refresh'), patch.object(self.window, 'select_id'):
+            self.window.recording_finished('clip')
+            play.assert_not_called()
+
     def test_screenshot_during_recording_uses_the_fast_png_path(self):
         self.window.recorder.process = object()
         with patch.object(self.window.capture, 'take') as take:

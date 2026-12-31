@@ -1328,7 +1328,7 @@ class Window(QMainWindow):
         self.record_fps=self.combo([('30','30'),('60','60')],str(self.config.get('record_fps',60)),lambda:self.config.save(record_fps=int(self.record_fps.currentData() or 60)))
         self.setting_row(shots,tr('Кадров в секунду'),tr('30 кадров/с меньше нагружает игру, 60 выглядит плавнее.'),self.record_fps)
         self.record_engine=self.combo([('Встроенная запись','builtin'),('OBS Studio','obs')],self.config.get('record_engine','builtin'),lambda:self.config.save(record_engine=self.record_engine.currentData() or 'builtin'))
-        self.setting_row(shots,tr('Способ записи'),tr('F7 начинает запись сразу: без окна и без выбора экрана. Звук значит, что запись пошла, второй звук — что файл сохранён.'),self.record_engine)
+        self.setting_row(shots,tr('Способ записи'),tr('F7 начинает запись сразу: без окна и без выбора экрана. Звук значит, что запись пошла, второй звук — что запись остановлена.'),self.record_engine)
         start=self.settings_group(v,tr('Запуск'))
         self.autostart=Toggle();self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());self.autostart.toggled.connect(self.apply_autostart)
         self.setting_row(start,tr('Запускать при входе'),tr('FrameDock стартует в трее, горячие клавиши работают сразу.'),self.autostart)
@@ -1905,7 +1905,11 @@ class Window(QMainWindow):
         else:self.capture.take(mode)
     def toggle_recording(self,mode='screen'):
         if self.recorder.busy:
-            self.recorder.stop(); return
+            stopping=getattr(self.recorder,'_stopping',False)
+            self.recorder.stop()
+            if not stopping:
+                self.play_record_sound('stop')
+            return
         if getattr(self,'_record_arming',False):
             return
         if self.capture.busy or getattr(self,'region_selector',None) is not None:
@@ -1917,6 +1921,8 @@ class Window(QMainWindow):
         # audio, so a beep after start would land in the video.
         self._record_arming=True
         self.play_record_sound('start')
+        try:self.prepare_record_sound('stop')
+        except Exception:pass
         if self.isVisible():
             self.hide()
         def begin():
@@ -1924,27 +1930,30 @@ class Window(QMainWindow):
             if not self.recorder.busy:
                 self.recorder.start(mode)
         QTimer.singleShot(500,begin)
+    def prepare_record_sound(self,name):
+        from PySide6.QtMultimedia import QSoundEffect
+        attr='record_sound_'+name
+        if not hasattr(self,attr):
+            sound=QSoundEffect(self)
+            sound.setSource(QUrl.fromLocalFile(str(Path(__file__).parent.parent/'assets'/f'record-{name}.wav')))
+            sound.setVolume(.9)
+            setattr(self,attr,sound)
+        return getattr(self,attr)
     def play_record_sound(self,name):
         try:
-            from PySide6.QtMultimedia import QSoundEffect
-            attr='record_sound_'+name
-            if not hasattr(self,attr):
-                sound=QSoundEffect(self)
-                sound.setSource(QUrl.fromLocalFile(str(Path(__file__).parent.parent/'assets'/f'record-{name}.wav')))
-                sound.setVolume(.9)
-                setattr(self,attr,sound)
-            getattr(self,attr).play()
+            self.prepare_record_sound(name).play()
         except Exception:
             pass
     def recording_started(self):
         self.capture.fast=True
         if getattr(self,'tray',None):self.tray.setToolTip(tr('Идёт запись экрана. F7 останавливает.'))
         self.notice('Идёт запись экрана. F7 останавливает.')
+        try:self.prepare_record_sound('stop')
+        except Exception:pass
     def recording_finished(self,item_id):
         self.capture.fast=False
         if getattr(self,'tray',None):self.tray.setToolTip(tr('Снимки'))
         self.refresh(force=True);self.select_id(item_id)
-        self.play_record_sound('stop')
         if self.config.get('capture_notification'):self.notify('Запись сохранена','Найдёшь его в библиотеке.')
         if getattr(self,'_capture_restore',False):self.bring_forward()
         self._capture_restore=False;self._capture_hidden=False

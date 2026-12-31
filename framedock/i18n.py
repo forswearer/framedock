@@ -641,6 +641,7 @@ EN = {
     'OBS Studio': 'OBS Studio',
     'По умолчанию F7 пишет экран сам. OBS запускается скрыто, сохраняет файл и закрывается.': 'By default F7 records the screen on its own. OBS starts hidden, saves the file and then closes.',
     'F7 начинает запись сразу: без окна и без выбора экрана. Звук значит, что запись пошла, второй звук — что файл сохранён.': 'F7 starts recording immediately, with no window and no screen picker. One sound means recording started, the second means the file was saved.',
+    'F7 начинает запись сразу: без окна и без выбора экрана. Звук значит, что запись пошла, второй звук — что запись остановлена.': 'F7 starts recording immediately, with no window and no screen picker. One sound means recording started, the second means recording stopped.',
     'Для записи через OBS нужен OBS Studio.': 'Recording through OBS needs OBS Studio.',
     'Не удалось связаться с OBS.': 'Could not talk to OBS.',
     'Не удалось связаться с OBS. Закрой OBS и нажми F7 ещё раз.': 'Could not talk to OBS. Close OBS and press F7 again.',
