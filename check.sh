@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 
-python3 -m py_compile framedock/*.py
+python3 -m py_compile framedock/*.py run.py
 check_home=$(mktemp -d "${TMPDIR:-/tmp}/framedock-check.XXXXXX")
 trap 'rm -rf "$check_home"' EXIT
 FRAMEDOCK_HOME="$check_home" python3 -m unittest discover -s tests

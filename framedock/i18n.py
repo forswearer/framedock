@@ -580,6 +580,8 @@ EN = {
     'Целевая папка не пуста.': 'The destination folder is not empty.',
     'Проверка целостности резервной копии не прошла.': 'The backup failed its integrity check.',
     'В архиве нет manifest.json.': 'The archive has no manifest.json.',
+    'В архиве нет library.sqlite3.': 'The archive has no library.sqlite3.',
+    'Этот файл уже есть в библиотеке.': 'This file is already in the library.',
     'Файл снимка уже существует.': 'The snapshot file already exists.',
     'Снимок не найден.': 'Screenshot not found.',
     'Небезопасный путь в архиве.': 'Unsafe path in the archive.',

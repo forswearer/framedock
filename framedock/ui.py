@@ -23,6 +23,45 @@ from .motion import Tween
 
 from .design import THEMES, ALIASES, glyph, dot_icon, Backdrop, ThemeCard, Toggle
 
+G435_SETUP='''
+set -eu
+umask 022
+[ "$(id -u)" = 0 ] || { echo 'Run through pkexec.' >&2; exit 1; }
+command -v udevadm >/dev/null 2>&1 || { echo 'udevadm is required.' >&2; exit 1; }
+install -d -m 755 /etc/udev/rules.d
+rule=/etc/udev/rules.d/70-framedock-g435.rules
+temp=$(mktemp "${rule}.XXXXXX")
+trap 'rm -f "$temp"' EXIT HUP INT TERM
+cat >"$temp" <<'RULE'
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="0acb", TAG+="uaccess"
+RULE
+chmod 644 "$temp"
+udevadm verify "$temp"
+mv -f "$temp" "$rule"
+trap - EXIT HUP INT TERM
+udevadm control --reload-rules
+udevadm trigger --subsystem-match=input --action=change
+echo 'FrameDock G435 access rule installed.'
+'''
+
+def bulk_tags_for_row(current, states, extra=()):
+    """Keep mixed tags unless the bulk editor changed that checkbox."""
+    keep={name.casefold():name for name in current}
+    for name,state in states:
+        key=name.casefold()
+        if state==Qt.PartiallyChecked:continue
+        if state==Qt.Checked:keep[key]=name
+        else:keep.pop(key,None)
+    return clean_tag_names(list(keep.values())+list(extra))
+
+def trusted_g435_script():
+    for path in (Path('/usr/share/framedock/setup-g435.sh'), Path(__file__).resolve().parent.parent/'setup-g435.sh'):
+        try:info=path.stat()
+        except OSError:continue
+        if path.is_file() and info.st_uid==0 and info.st_mode & 0o022==0:
+            return path
+    return None
+
 SOURCE_LABELS={'screenshot':'Снимок','clipboard':'Буфер обмена','import':'Импорт','drop':'Импорт','hub':'Хаб','discord':'Discord','edit':'Редактор','legacy':'Импорт'}
 HEADER_ROLE=Qt.UserRole+1
 # Thumbnails fill their card and are centre-cropped, unless that would cut off
@@ -373,7 +412,7 @@ class Window(QMainWindow):
             except Exception:pass
         QPixmapCache.setCacheLimit(128*1024)
         self.prepare_thumbnail_cache()
-        self.capture=Capture(config,library);self.capture.finished.connect(self.captured);self.capture.error.connect(self.notice);self.region_selector=None
+        self.capture=Capture(config,library);self.capture.finished.connect(self.captured);self.capture.error.connect(self.capture_failed);self.capture.cancelled.connect(self.capture_cancelled);self.region_selector=None
         self.root=Backdrop(self);self.setCentralWidget(self.root);layout=QHBoxLayout(self.root);layout.setContentsMargins(16,16,24,16);layout.setSpacing(26)
         rail=QFrame();rail.setObjectName('rail');rail.setFixedWidth(70);nav=QVBoxLayout(rail);nav.setContentsMargins(10,18,10,14);nav.setSpacing(12)
         self.rail_logo=QLabel();self.rail_logo.setAlignment(Qt.AlignCenter);self.rail_logo.setFixedSize(48,48);self.rail_logo.setPixmap(icon(40).pixmap(40,40));self.rail_logo.setToolTip('FrameDock');nav.addWidget(self.rail_logo);nav.addSpacing(22)
@@ -940,8 +979,11 @@ class Window(QMainWindow):
         for tag in self.library.tags():
             count=present.get(tag['key'],0)
             item=QListWidgetItem(f"#{tag['name']}  ·  {count}/{len(rows)}")
-            item.setData(Qt.UserRole,tag['name']);item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked if count else Qt.Unchecked)
+            item.setData(Qt.UserRole,tag['name']);item.setFlags(item.flags()|Qt.ItemIsUserCheckable|Qt.ItemIsUserTristate)
+            if count==len(rows):item.setCheckState(Qt.Checked)
+            elif count:item.setCheckState(Qt.PartiallyChecked)
+            else:item.setCheckState(Qt.Unchecked)
+            item.setData(Qt.UserRole+1,item.checkState())
             item.setToolTip(trf('На снимках: {count}',count=count));tag_list.addItem(item)
         outer.addWidget(tag_list,1)
         new_tags=QLineEdit();new_tags.setPlaceholderText(tr('Новые теги через запятую'));new_tags.setClearButtonEnabled(True);outer.addWidget(new_tags)
@@ -949,15 +991,20 @@ class Window(QMainWindow):
         cancel=button(tr('Отмена'),dialog.reject);buttons.addWidget(cancel)
         apply_button=button(tr('Применить'),None,True);buttons.addWidget(apply_button);outer.addLayout(buttons)
         def apply_changes():
-            names=[]
-            for i in range(tag_list.count()):
-                item=tag_list.item(i)
-                if item.checkState()!=Qt.Unchecked:names.append(item.data(Qt.UserRole))
             try:
-                names=clean_tag_names(names+[new_tags.text()])
+                extra=clean_tag_names([new_tags.text()])
             except ValueError as error:
                 return self.notice(str(error),error=True)
-            changed=self.library.set_tags_many([row['id'] for row in rows],names)
+            changed=0
+            states=[(tag_list.item(i).data(Qt.UserRole),tag_list.item(i).checkState()) for i in range(tag_list.count())]
+            for row in rows:
+                current=list(row.get('tags') or [])
+                try:
+                    names=bulk_tags_for_row(current,states,extra)
+                except ValueError as error:
+                    return self.notice(str(error),error=True)
+                if [name.casefold() for name in names]!=[name.casefold() for name in current]:
+                    self.library.set_tags(row['id'],names);changed+=1
             dialog.accept();self.last_rendered_filter=None;self.refresh(force=True);self.update_tag_button()
             self.notice(trf('Теги обновлены: {count}.',count=changed))
         apply_button.clicked.connect(apply_changes);new_tags.returnPressed.connect(apply_changes)
@@ -1805,23 +1852,29 @@ class Window(QMainWindow):
             return
         if mode not in ('capture','review','window'):
             return
+        if self.capture.busy:
+            return self.notice('Предыдущий захват ещё не завершён.')
         # Never include FrameDock itself in a capture, even when it is visible
         # but not the active window (for example after a global shortcut).
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
+        self._capture_hidden=self.isVisible()
         if self.isVisible():
             self.hide(); QTimer.singleShot(80,lambda:self.capture.take(mode))
         else:self.capture.take(mode)
     def start_region_capture(self):
         if self.region_selector is not None:
             self.region_selector.raise_();self.region_selector.activateWindow();return
+        if self.capture.busy:
+            return self.notice('Предыдущий захват ещё не завершён.')
         screen=QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
+        self._capture_hidden=self.isVisible()
         if self.isVisible():
             self.hide(); QTimer.singleShot(80,lambda:self._open_region_selector(screen))
         else:self._open_region_selector(screen)
     def _open_region_selector(self,screen):
         try:
-            image=kwin_capture('screen')
+            image=kwin_capture('screen',screen.name() if screen is not None else None)
         except Exception:
             image=None
         if image is None or image.isNull():
@@ -1840,16 +1893,17 @@ class Window(QMainWindow):
         from PySide6.QtGui import QImageWriter
         writer=QImageWriter(str(target),b'png');writer.setQuality(85)
         if not writer.write(image):
-            self.notify('Не удалось сохранить фрагмент','Проверь папку для снимков.');self._capture_restore=False;return
+            self.capture_failed('Не удалось сохранить фрагмент.');return
         item_id=self.library.add(target,'screenshot')
         self.refresh(force=True)
         if self.config.get('capture_notification'):self.notify('Фрагмент сохранён','Сохранено в неразобранных.')
         if self._capture_restore:self.bring_forward()
-        self._capture_restore=False
+        self._capture_restore=False;self._capture_hidden=False
     def _region_cancelled(self):
         self.region_selector=None
-        if self._capture_restore:self.bring_forward()
-        self._capture_restore=False
+        if getattr(self,'_capture_hidden',False) or getattr(self,'_capture_restore',False):
+            self.bring_forward()
+        self._capture_restore=False;self._capture_hidden=False
     def _clipboard_image(self):
         from PySide6.QtGui import QImage,QImageReader
         import base64,re,urllib.parse
@@ -1955,7 +2009,18 @@ class Window(QMainWindow):
             self.show_gallery('all'); self.select_id(item_id); self.bring_forward()
         elif getattr(self,'_capture_restore',False):
             self.bring_forward()
-        self._capture_restore=False
+        self._capture_restore=False;self._capture_hidden=False
+    def capture_failed(self,text):
+        # The error toast lives in the main window, so bring it back even if
+        # FrameDock was visible but not focused when the capture started.
+        if getattr(self,'_capture_hidden',False) or getattr(self,'_capture_restore',False):
+            self.bring_forward()
+        self._capture_restore=False;self._capture_hidden=False
+        self.notice(text,error=True)
+    def capture_cancelled(self):
+        if getattr(self,'_capture_hidden',False) or getattr(self,'_capture_restore',False):
+            self.bring_forward()
+        self._capture_restore=False;self._capture_hidden=False
     def bring_forward(self): self.showNormal(); self.raise_(); self.activateWindow()
     def trash_selected(self):
         ids=list(self.selected)
@@ -2044,7 +2109,8 @@ class Window(QMainWindow):
     def open_source_link(self):
         if len(self.selected)!=1:return
         row=self.library.get(self.selected[0])
-        if row and row.get('source_url'):QDesktopServices.openUrl(QUrl(row['source_url']))
+        url=QUrl(row['source_url']) if row else QUrl()
+        if url.scheme() in ('http','https'):QDesktopServices.openUrl(url)
     def edit_image(self):
         if len(self.selected)!=1:return self.notice('Выбери один снимок для редактора.')
         row=self.library.get(self.selected[0])
@@ -2070,9 +2136,13 @@ class Window(QMainWindow):
         if dialog.exec()==QDialog.Accepted:
             image=canvas.cropped()
             if image.isNull():return self.notice('Фрагмент не выделен. Оригинал сохранён.')
-            target=self.config.captures/(tr('Фрагмент')+'_'+time.strftime('%Y-%m-%d_%H-%M-%S')+'_'+uuid.uuid4().hex[:6]+'.png')
+            folder=self.config.captures/time.strftime('%Y-%m-%d');folder.mkdir(parents=True,exist_ok=True)
+            target=folder/(tr('Фрагмент')+'_'+time.strftime('%H-%M-%S')+'_'+uuid.uuid4().hex[:6]+'.png')
             if not image.save(str(target)):return self.notice('Не удалось сохранить фрагмент.')
-            item_id=self.library.add(target,'crop'); self.show_gallery('all'); self.select_id(item_id); self.notice('Фрагмент сохранён отдельным снимком')
+            item_id=self.library.add(target,'crop')
+            if row.get('collection_id'):self.library.set_collection([item_id],row['collection_id'])
+            if row.get('tags'):self.library.set_tags(item_id,row['tags'])
+            self.show_gallery('all'); self.select_id(item_id); self.notice('Фрагмент сохранён отдельным снимком')
     def choose_backup_folder(self):
         directory=QFileDialog.getExistingDirectory(self,tr('Папка для резервных копий'),self.backup_folder.text() or str(Path.home()))
         if directory:self.backup_folder.setText(directory);self.save_backup_settings()
@@ -2150,12 +2220,16 @@ class Window(QMainWindow):
         player=self.player.currentData() if self.player.currentIndex()>=0 and self.player.currentText()==self.player.itemText(self.player.currentIndex()) else self.player.currentText().strip()
         self.config.save(headset_enabled=self.headset_on.isChecked(),double_interval=self.interval.value(),volume_step=self.step.value(),up_action=self.up.currentData(),down_action=self.down.currentData(),player=player or 'auto')
     def setup_device(self):
-        script=Path(__file__).parent.parent/'setup-g435.sh'
-        if not script.exists():return self.notice('Файл настройки G435 не найден.')
+        script=trusted_g435_script()
         if not shutil.which('pkexec'):return self.notice('Для настройки нужен pkexec (polkit).')
         self.notice('Запрашиваем системный доступ…')
         def perform():
-            try:return subprocess.run(['pkexec','/bin/sh',str(script)],capture_output=True,text=True,timeout=180)
+            try:
+                if script:
+                    return subprocess.run(['pkexec','/bin/sh',str(script)],capture_output=True,text=True,timeout=180)
+                # The per-user copy is writable by this account, so pkexec runs
+                # the same udev steps from a fixed command instead of that file.
+                return subprocess.run(['pkexec','/bin/sh','-c',G435_SETUP],capture_output=True,text=True,timeout=180)
             except subprocess.TimeoutExpired:return None
             except OSError as error:return error
         def done(result):
@@ -2171,7 +2245,10 @@ class Window(QMainWindow):
         except OSError as error:return self.notice(str(error),error=True)
         self.notice(trf('Папка создана: {path}',path=path))
     def hideEvent(self,event):
-        QPixmapCache.clear();self.scaled_thumbnails.clear();super().hideEvent(event)
+        # Capture hides the window for a moment; keep the thumbnail cache warm.
+        if not getattr(self,'_capture_hidden',False):
+            QPixmapCache.clear();self.scaled_thumbnails.clear()
+        super().hideEvent(event)
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Escape:
             if self.stack.currentIndex()==self.pages.get('notes'):

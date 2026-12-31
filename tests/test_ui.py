@@ -1,10 +1,11 @@
 import os
 os.environ['QT_QPA_PLATFORM']='offscreen'
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication,QDialog
 from PySide6.QtCore import QEventLoop,QTimer,QByteArray,QSize,Qt
 from PySide6.QtGui import QImage,QColor,QPainter
 from framedock.core import Config,Library
@@ -530,6 +531,48 @@ class WindowTests(unittest.TestCase):
         self.window.prepare_thumbnail_cache()
         self.assertFalse(stale.exists())
         self.assertEqual(self.lib.meta('thumbnail_cache_version'),self.window.thumbnail_version)
+    def test_bulk_tags_leave_mixed_tags_alone(self):
+        from framedock.ui import bulk_tags_for_row
+        states=[('Home',Qt.PartiallyChecked),('Work',Qt.Checked),('Old',Qt.Unchecked)]
+        self.assertEqual(bulk_tags_for_row(['Home','Keep'],states),['Home','Keep','Work'])
+        self.assertEqual(bulk_tags_for_row(['Work'],states),['Work'])
+    def test_capture_error_and_cancel_restore_the_window(self):
+        self.window.resize(1200,800);self.window.show();self.app.processEvents()
+        self.window._capture_restore=True;self.window._capture_hidden=True;self.window.hide();self.app.processEvents()
+        self.assertFalse(self.window.isVisible())
+        self.window.capture_failed('Захват не выполнен.')
+        self.assertTrue(self.window.isVisible())
+        self.window._capture_restore=True;self.window._capture_hidden=True;self.window.hide();self.app.processEvents()
+        self.window.capture_cancelled()
+        self.assertTrue(self.window.isVisible())
+        self.window.hide()
+    def test_viewer_double_click_keeps_actual_size(self):
+        from framedock.viewer import ImageViewer
+        from PySide6.QtTest import QTest
+        paths,ids=self.make_images([('dbl.png',(3000,2000),'#335577')])
+        viewer=ImageViewer(self.window,paths,0,ids=ids);viewer.resize(900,700);viewer.show();viewer.wait_loaded();self.addCleanup(viewer.close)
+        viewer.open_anim.setCurrentTime(1000);viewer.progress=1.0
+        self.assertTrue(viewer.fit)
+        center=viewer.image_rect().center().toPoint()
+        QTest.mouseDClick(viewer,Qt.LeftButton,Qt.NoModifier,center)
+        viewer.zoom_anim.setCurrentTime(viewer.zoom_anim.duration());self.app.processEvents()
+        self.assertFalse(viewer.fit)
+        self.assertAlmostEqual(viewer.effective_scale(),1.0/viewer.dpr())
+        viewer.deleteLater();self.app.processEvents()
+    def test_crop_keeps_collection_and_tags(self):
+        from framedock.ui import CropCanvas
+        paths,ids=self.make_images([('crop-src.png',(80,60),'#335577')])
+        collection=self.lib.add_collection('Work','#5fd0c0')
+        self.lib.set_collection(ids,collection);self.lib.set_tags(ids[0],['keep'])
+        self.window.show_gallery('all');self.window.select_id(ids[0]);self.app.processEvents()
+        cropped=QImage(20,16,QImage.Format_RGB32);cropped.fill(QColor('#ffffff'))
+        with patch('framedock.ui.QDialog.exec',return_value=QDialog.Accepted), patch.object(CropCanvas,'cropped',return_value=cropped):
+            self.window.crop()
+        rows=[row for row in self.lib.rows('all') if row['source']=='crop']
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['collection_id'],collection)
+        self.assertEqual(rows[0]['tags'],['keep'])
+        self.assertEqual(Path(rows[0]['path']).parent.name,time.strftime('%Y-%m-%d'))
 
 class LanguageTests(unittest.TestCase):
     @classmethod

@@ -48,9 +48,11 @@ class NotesStore:
             self.data.setdefault('notes', [])
             self.data.setdefault('created', time.time())
             self.data.setdefault('updated', time.time())
-            for note in self.data['notes']:
-                if isinstance(note, dict):
-                    note.pop('folder', None)
+            notes = self.data['notes']
+            if not isinstance(notes, list) or any(not isinstance(note, dict) for note in notes):
+                raise ValueError('notes must be a list of objects')
+            for note in notes:
+                note.pop('folder', None)
         except (OSError, UnicodeError, ValueError):
             self.recovered = True
             backup = self.path.with_name('notes.corrupt-' + time.strftime('%Y%m%d-%H%M%S') + '.json')
@@ -60,6 +62,10 @@ class NotesStore:
             except OSError:
                 pass
             self.data = self._empty()
+            try:
+                self.save()
+            except OSError:
+                pass
 
     def save(self):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)

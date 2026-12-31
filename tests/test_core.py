@@ -220,6 +220,26 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(notes['notes'][0]['title'],'Snapshot note')
         restored.close()
         self.assertFalse(any(path.name.startswith('framedock-restore-') for path in self.root.iterdir()))
+    def test_restore_without_database_leaves_destination_reusable(self):
+        import zipfile
+        archive=self.root/'broken.zip'
+        with zipfile.ZipFile(archive,'w') as bundle:
+            bundle.writestr('manifest.json',json.dumps({'database':{'file':'library.sqlite3'},'files':[]}))
+        destination=self.root/'restored-missing'
+        with self.assertRaises(ValueError):
+            restore_snapshot(archive,destination)
+        self.assertFalse(destination.exists())
+        archive_ok=self.root/'full-ok.zip';self.add('restore-ok.png');self.db.snapshot(archive_ok)
+        report=restore_snapshot(archive_ok,destination)
+        self.assertEqual(report['restored'],1)
+    def test_add_rejects_a_second_path_with_the_same_origin(self):
+        first=self.root/'origin-a.png';second=self.root/'origin-b.png'
+        first.write_bytes(b'image-a');second.write_bytes(b'image-b')
+        item=self.db.add(first,origin='drop:/same')
+        with self.assertRaises(ValueError):
+            self.db.add(second,origin='drop:/same')
+        self.assertEqual(self.db.get(item)['path'],str(first.resolve()))
+        self.assertIsNone(next((row for row in self.db.rows('all') if row['path']==str(second.resolve())),None))
     def test_snapshots_in_backups_folder_are_rotated_and_counted(self):
         import os,time
         self.add('rotate.png');folder=self.root/'backups';folder.mkdir(exist_ok=True)

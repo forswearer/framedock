@@ -10,10 +10,11 @@ from PySide6.QtDBus import QDBusConnection, QDBusMessage
 from .core import Gesture, APP_ID
 from .i18n import tr
 
-def kwin_capture(scope='workspace'):
+def kwin_capture(scope='workspace', screen=None):
     """Capture through KWin ScreenShot2 and return a QImage.
 
-    scope: workspace (all screens), screen (active screen), window (active window).
+    scope: workspace (all screens), screen (one output), window (active window).
+    screen: optional output name from QScreen.name(), used with scope='screen'.
     Raises on any DBus or image-format problem so callers can fall back.
     """
     import dbus, os
@@ -24,16 +25,18 @@ def kwin_capture(scope='workspace'):
     options={'include-cursor':dbus.Boolean(False),'native-resolution':dbus.Boolean(True)}
     read_fd,write_fd=os.pipe()
     try:
-        if scope=='screen':
-            results=iface.CaptureActiveScreen(options,dbus.types.UnixFd(write_fd),timeout=5)
-        elif scope=='window':
-            results=iface.CaptureActiveWindow(options,dbus.types.UnixFd(write_fd),timeout=5)
-        else:
-            results=iface.CaptureWorkspace(options,dbus.types.UnixFd(write_fd),timeout=5)
-    finally:
-        try: os.close(write_fd)
-        except OSError: pass
-    try:
+        try:
+            if scope=='screen' and screen:
+                results=iface.CaptureScreen(str(screen),options,dbus.types.UnixFd(write_fd),timeout=5)
+            elif scope=='screen':
+                results=iface.CaptureActiveScreen(options,dbus.types.UnixFd(write_fd),timeout=5)
+            elif scope=='window':
+                results=iface.CaptureActiveWindow(options,dbus.types.UnixFd(write_fd),timeout=5)
+            else:
+                results=iface.CaptureWorkspace(options,dbus.types.UnixFd(write_fd),timeout=5)
+        finally:
+            try: os.close(write_fd)
+            except OSError: pass
         if str(results.get('type',''))!='raw': raise RuntimeError('not a raw image')
         width=int(results.get('width',0)); height=int(results.get('height',0))
         stride=int(results.get('stride',width*4)); code=int(results.get('format',0))
@@ -64,6 +67,7 @@ def kwin_capture(scope='workspace'):
 class Capture(QObject):
     finished=Signal(str, bool)
     error=Signal(str)
+    cancelled=Signal()
     file_ready=Signal(str)
     kwin_failed=Signal()
     def __init__(self,config,library):
@@ -142,7 +146,9 @@ class Capture(QObject):
             self.temp.unlink(missing_ok=True)
             if self.mode!='region':
                 self.error.emit('Захват не выполнен.')
-            # Esc in the region selector is a normal cancellation.
+            else:
+                # Esc in the region selector is a normal cancellation.
+                self.cancelled.emit()
 
 class Shortcuts(QObject):
     activated=Signal(str)

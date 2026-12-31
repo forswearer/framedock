@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.19.0
+Version:        2.19.1
 Release:        1%{?dist}
 Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
@@ -24,7 +24,7 @@ visible in the image.
 
 The interface is English by default, with Russian under Settings -> Advanced.
 The package includes automatic database backups, tags, duplicate detection,
-storage cleanup, a fullscreen viewer, and optional Logitech G435 controls.
+storage cleanup, an in-window viewer, and optional Logitech G435 controls.
 
 %prep
 %setup -q
@@ -39,7 +39,7 @@ desktop-file-validate packaging/io.framedock.App.desktop
 rm -rf %{buildroot}
 install -dm755 %{buildroot}%{_bindir}
 install -dm755 %{buildroot}%{_datadir}/framedock
-cp -a framedock run.py assets %{buildroot}%{_datadir}/framedock/
+cp -a framedock run.py assets setup-g435.sh %{buildroot}%{_datadir}/framedock/
 find %{buildroot}%{_datadir}/framedock -type d -name __pycache__ -prune -exec rm -rf {} +
 install -Dpm755 packaging/framedock-launcher %{buildroot}%{_bindir}/framedock
 install -Dpm644 packaging/io.framedock.App.desktop %{buildroot}%{_datadir}/applications/io.framedock.App.desktop
@@ -55,6 +55,13 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Thu Dec 31 2026 FrameDock <framedock@localhost> - 2.19.1-1
+- Bring the window back after a failed or cancelled capture.
+- Keep mixed tags when applying the bulk tag editor.
+- Install the G435 setup script with the RPM and avoid running a
+  user-writable copy through pkexec.
+- Repair notes recovery, snapshot restore cleanup and origin collisions.
+
 * Mon Dec 28 2026 FrameDock <framedock@localhost> - 2.19.0-1
 - In-window viewer: the picture grows out of its card, zooms while the
   left button is held, wheel zooms at the cursor, neighbours preload.

@@ -102,6 +102,7 @@ class ImageViewer(QWidget):
         self.press = None
         self.holding = False
         self.hold_zoomed = False
+        self.double_clicked = False
 
         self.progress = 0.0
         self.image_alpha = 1.0
@@ -588,9 +589,10 @@ class ImageViewer(QWidget):
         if self.holding:
             self.holding = False
             self.setCursor(Qt.PointingHandCursor)
-            if self.hold_zoomed:
+            if self.hold_zoomed and not self.double_clicked:
                 self.fit_image()
             self.hold_zoomed = False
+            self.double_clicked = False
         elif moved <= 6 and not self.closing:
             # A click beside the picture zooms out first, then closes.
             if not self.fit:
@@ -604,6 +606,12 @@ class ImageViewer(QWidget):
         return min(MAX_ZOOM, max(self.fit_scale() * 2.2, 1.0 / self.dpr()))
 
     def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and not self.closing and self.image_rect().contains(event.position()):
+            self.holding = False
+            self.hold_zoomed = False
+            self.double_clicked = True
+            self.cursor = event.position()
+            self.zoom_actual()
         event.accept()
 
     def wheelEvent(self, event):

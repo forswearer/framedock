@@ -245,9 +245,12 @@ def restore_snapshot(archive, destination, progress=None):
                 raise ValueError('Небезопасный путь в архиве.')
         manifest = json.loads(bundle.read('manifest.json'))
         database_info = manifest.get('database') or {}
-        if database_info.get('file') in bundle.namelist():
-            with bundle.open(database_info['file']) as handle:
-                if database_info.get('sha256') and _stream_digest(handle) != database_info['sha256']:
+        database_name = database_info.get('file') or 'library.sqlite3'
+        if database_name not in bundle.namelist():
+            raise ValueError('В архиве нет library.sqlite3.')
+        if database_info.get('sha256'):
+            with bundle.open(database_name) as handle:
+                if _stream_digest(handle) != database_info['sha256']:
                     raise ValueError('Проверка SHA-256 базы не прошла.')
         notes_info = manifest.get('notes') or {}
         if notes_info.get('file') in bundle.namelist():
@@ -265,6 +268,7 @@ def restore_snapshot(archive, destination, progress=None):
                 raise ValueError('Проверка SHA-256 не прошла: ' + name)
             if progress: progress(index + 1, len(files), 'Проверка снимка')
         temporary = Path(tempfile.mkdtemp(prefix='framedock-restore-', dir=str(destination.parent)))
+        created = not destination.exists()
         try:
             # Only the small metadata files go through the temporary folder;
             # photos stream straight to their destination so a restore needs
@@ -310,6 +314,16 @@ def restore_snapshot(archive, destination, progress=None):
             progress and progress(len(files), len(files), 'Готово')
             return {'destination': str(destination), 'restored': restored,
                     'missing': manifest.get('missing') or [], 'manifest': manifest}
+        except Exception:
+            if created:
+                shutil.rmtree(destination, ignore_errors=True)
+            elif destination.exists():
+                for child in destination.iterdir():
+                    if child.is_dir(): shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        try: child.unlink()
+                        except OSError: pass
+            raise
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
 
@@ -721,10 +735,16 @@ class Library:
         path = Path(path).resolve()
         item_id = uuid.uuid4().hex
         with self.connect() as db:
-            db.execute('INSERT OR IGNORE INTO images(id,path,name,created,source,status,origin) VALUES(?,?,?,?,?,?,?)',
+            row = db.execute('SELECT id FROM images WHERE path=?', (str(path),)).fetchone()
+            if row:
+                return row['id']
+            if origin:
+                taken = db.execute('SELECT id FROM images WHERE origin=?', (origin,)).fetchone()
+                if taken:
+                    raise ValueError('Этот файл уже есть в библиотеке.')
+            db.execute('INSERT INTO images(id,path,name,created,source,status,origin) VALUES(?,?,?,?,?,?,?)',
                        (item_id, str(path), path.name, created or path.stat().st_mtime, source, status, origin))
-            row = db.execute('SELECT id FROM images WHERE path=? OR origin=?', (str(path), origin)).fetchone()
-        return row['id']
+        return item_id
     def _attach_tags(self, db, rows):
         if not rows:
             return

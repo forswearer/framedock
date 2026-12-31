@@ -9,7 +9,7 @@ top=${FRAMEDOCK_RPM_TOPDIR:-"$PWD/packaging/.rpmbuild"}
 
 rm -rf "$top"
 mkdir -p "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SPECS" "$top/SRPMS"
-stage=$(mktemp -d /tmp/opencode/framedock-rpm.XXXXXX)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/framedock-rpm.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name-$version"
 tar -C "$PWD" \

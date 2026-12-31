@@ -342,8 +342,10 @@ class EditorDialog(QDialog):
         image = self.canvas.render_result()
         if image.isNull():
             return
-        name = 'edit-' + time.strftime('%Y-%m-%d_%H-%M-%S') + '-' + uuid.uuid4().hex[:6] + '.png'
-        target = self.config.captures / name
+        folder = self.config.captures / time.strftime('%Y-%m-%d')
+        folder.mkdir(parents=True, exist_ok=True)
+        name = 'edit-' + time.strftime('%H-%M-%S') + '-' + uuid.uuid4().hex[:6] + '.png'
+        target = folder / name
         if not image.save(str(target), 'PNG'):
             return
         self.saved_id = self.library.add(target, source='edit')

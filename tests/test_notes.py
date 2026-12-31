@@ -86,6 +86,20 @@ class NotesStoreTests(unittest.TestCase):
         self.assertTrue(recovered.recovered)
         self.assertTrue(recovered.corrupt_backup.exists())
         self.assertEqual(recovered.notes(), [])
+        self.assertEqual(json.loads(recovered.path.read_text(encoding='utf-8'))['notes'], [])
+        again = NotesStore(self.root)
+        self.assertFalse(again.recovered)
+        self.assertEqual(again.notes(), [])
+
+    def test_invalid_notes_structure_is_recovered(self):
+        self.store.path.write_text(json.dumps({'version': 2, 'notes': {'a': 1}}), encoding='utf-8')
+        recovered = NotesStore(self.root)
+        self.assertTrue(recovered.recovered)
+        self.assertEqual(recovered.notes(), [])
+        self.store.path.write_text(json.dumps({'version': 2, 'notes': ['hello']}), encoding='utf-8')
+        recovered = NotesStore(self.root)
+        self.assertTrue(recovered.recovered)
+        self.assertEqual(recovered.notes(), [])
 
 
 class NotesTextTests(unittest.TestCase):
