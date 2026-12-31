@@ -151,7 +151,7 @@ def print_diagnostics():
     import importlib.util
     evdev='OK' if importlib.util.find_spec('evdev') else 'missing'
     rows.append(f'{tr("Наушники")}: {tr("включено") if config.get("headset_enabled") else tr("выключено")} (evdev: {evdev})')
-    tools=', '.join(f'{name}={shutil.which(name) or "missing"}' for name in ('spectacle','ffmpeg','gpu-screen-recorder','pkexec','wpctl','pactl'))
+    tools=', '.join(f'{name}={shutil.which(name) or "missing"}' for name in ('spectacle','ffmpeg','gpu-screen-recorder','gst-launch-1.0','obs','pkexec','wpctl','pactl'))
     rows.append(f'{tr("Инструменты")}: {tools}')
     rule=Path('/etc/udev/rules.d/70-framedock-g435.rules')
     rows.append(f'{tr("Правило G435")}: {tr("установлено") if rule.exists() else tr("не установлено")}')

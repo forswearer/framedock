@@ -70,6 +70,7 @@ PATHS={
  'numbered':'<path d="M10 6h10M10 12h10M10 18h10M4 4h1v4M3 8h3M3 16h2l-2 2h2"/>',
  'clipboard':'<rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V3h6v2M9 10h6M9 14h6"/>',
  'clock':'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+ 'video':'<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>',
  'inbox':'<path d="M4 5h16v14H4zM4 12h4l2 2h4l2-2h4"/>',
  'sort':'<path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/>',
  'calendar':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',

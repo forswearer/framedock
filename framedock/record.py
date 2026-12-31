@@ -1,12 +1,16 @@
 """Screen recording with the cheapest encoder the machine can offer.
 
 Recording never walks KWin ScreenShot2 in a loop: that path copies every
-frame through the CPU and stalls the compositor.  The backends below keep
-frames on the GPU when they can, and fall back in this order:
+frame through the CPU and stalls the compositor.  The default backends keep
+frames on the GPU when they can, and start without asking the user to click
+a monitor:
 
-1. gpu-screen-recorder, if it is installed — DMA-BUF capture and hardware encode
-2. Spectacle, which on KDE already records through KPipeWire
-3. ffmpeg with VAAPI, NVENC or QSV, and x11grab only on an X11 session
+1. gpu-screen-recorder, if it is installed
+2. the desktop portal plus GStreamer or ffmpeg PipeWire, with a saved restore token
+3. ffmpeg x11grab on an X11 session
+4. Spectacle, only when nothing else can record
+
+OBS is a separate optional engine.  It is used only when the user turns it on.
 """
 from __future__ import annotations
 
@@ -14,11 +18,15 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
+import time
+import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QDateTime, QObject, QTimer, Signal
 
 from .core import VIDEO_EXT
+from . import obs as obsmod
 
 
 def is_video(path) -> bool:
@@ -27,6 +35,10 @@ def is_video(path) -> bool:
 
 def _which(name):
     return shutil.which(name) or ''
+
+
+def _wayland():
+    return os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland' or bool(os.environ.get('WAYLAND_DISPLAY'))
 
 
 def _encoder_works(name):
@@ -54,13 +66,66 @@ def pick_encoder():
     return ''
 
 
-def recording_backend():
+def portal_available():
+    try:
+        import dbus
+        return bool(dbus.SessionBus().name_has_owner('org.freedesktop.portal.Desktop'))
+    except Exception:
+        return False
+
+
+def _gst_has(element):
+    inspect = _which('gst-inspect-1.0')
+    if not inspect:
+        return True
+    try:
+        result = subprocess.run([inspect, element], capture_output=True, timeout=4)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def gst_encoder():
+    for name in ('x264enc', 'openh264enc', 'vp8enc'):
+        if _gst_has(name):
+            return name
+    return ''
+
+
+def gst_pipewire_ready():
+    return bool(_which('gst-launch-1.0') and _gst_has('pipewiresrc') and gst_encoder())
+
+
+def ffmpeg_pipewire_ready():
+    ffmpeg = _which('ffmpeg')
+    if not ffmpeg:
+        return False
+    try:
+        result = subprocess.run(
+            [ffmpeg, '-hide_banner', '-h', 'demuxer=pipewire'],
+            capture_output=True, timeout=4,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    text = (result.stdout + result.stderr).lower()
+    return result.returncode == 0 and b'pipewire' in text
+
+
+def portal_ready():
+    return portal_available() and (gst_pipewire_ready() or ffmpeg_pipewire_ready())
+
+
+def recording_backend(engine='builtin'):
+    if engine == 'obs':
+        return 'obs' if obsmod.obs_binary() else ''
     if _which('gpu-screen-recorder'):
         return 'gsr'
+    if portal_ready():
+        return 'portal'
+    if _which('ffmpeg') and not _wayland():
+        return 'ffmpeg'
     if _which('spectacle'):
         return 'spectacle'
-    if _which('ffmpeg') and os.environ.get('XDG_SESSION_TYPE', '').lower() != 'wayland':
-        return 'ffmpeg'
     return ''
 
 
@@ -98,7 +163,7 @@ def _spectacle_args(mode, target):
     return ['spectacle', '--background', '--nonotify', '--record', kind, '--output', str(target)]
 
 
-def _ffmpeg_args(mode, fps, target, encoder):
+def _ffmpeg_x11_args(fps, target, encoder):
     display = os.environ.get('DISPLAY') or ':0'
     args = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
             '-f', 'x11grab', '-framerate', str(fps), '-i', display]
@@ -112,10 +177,148 @@ def _ffmpeg_args(mode, fps, target, encoder):
     return args
 
 
+def _gst_args(fd, node, fps, target):
+    encoder = gst_encoder() or 'x264enc'
+    args = [
+        'gst-launch-1.0', '-e',
+        'pipewiresrc', f'fd={int(fd)}', f'path={int(node)}', 'do-timestamp=true', 'keepalive-time=1000',
+        '!', 'videoconvert', '!', 'videorate', '!', f'video/x-raw,framerate={int(fps)}/1', '!',
+    ]
+    if encoder == 'vp8enc':
+        args += ['vp8enc', 'deadline=1', '!', 'webmmux', '!']
+    elif encoder == 'openh264enc':
+        args += ['openh264enc', '!', 'h264parse', '!', 'mp4mux', '!']
+    else:
+        args += ['x264enc', 'tune=zerolatency', 'speed-preset=veryfast', f'key-int-max={int(fps) * 2}',
+                 '!', 'h264parse', '!', 'mp4mux', '!']
+    args += ['filesink', f'location={target}']
+    return args
+
+
+def _ffmpeg_pipewire_args(node, fps, target, encoder):
+    args = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+            '-f', 'pipewire', '-framerate', str(fps), '-i', str(node)]
+    if encoder == 'h264_vaapi':
+        args += ['-vaapi_device', '/dev/dri/renderD128', '-vf', 'format=nv12,hwupload', '-c:v', encoder]
+    elif encoder in ('h264_nvenc', 'h264_qsv'):
+        args += ['-c:v', encoder, '-preset', 'fast']
+    else:
+        args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
+    args += ['-movflags', '+faststart', str(target)]
+    return args
+
+
+class ScreenCast:
+    """One xdg-desktop-portal ScreenCast session."""
+
+    def __init__(self):
+        self.bus = None
+        self.session = ''
+        self.fd = None
+        self.node = 0
+        self.restore_token = ''
+
+    def open(self, restore_token=''):
+        import dbus
+        from dbus.mainloop.glib import DBusGMainLoop
+        from gi.repository import GLib
+
+        DBusGMainLoop(set_as_default=True)
+        self.bus = dbus.SessionBus()
+        portal = self.bus.get_object('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop')
+        screencast = dbus.Interface(portal, 'org.freedesktop.portal.ScreenCast')
+        sender = self.bus.get_unique_name()[1:].replace('.', '_')
+
+        def request(token):
+            return f'/org/freedesktop/portal/desktop/request/{sender}/{token}'
+
+        def wait(path, timeout):
+            loop = GLib.MainLoop()
+            box = {}
+
+            def on_response(response, results):
+                box['response'] = int(response)
+                box['results'] = results
+                loop.quit()
+
+            self.bus.add_signal_receiver(
+                on_response, signal_name='Response',
+                dbus_interface='org.freedesktop.portal.Request', path=path,
+            )
+            GLib.timeout_add_seconds(int(timeout), loop.quit)
+            loop.run()
+            return box
+
+        session_token = 'framedock' + uuid.uuid4().hex[:8]
+        create_token = 'create' + uuid.uuid4().hex[:8]
+        screencast.CreateSession({
+            'handle_token': create_token,
+            'session_handle_token': session_token,
+        })
+        created = wait(request(create_token), 20)
+        if created.get('response') != 0:
+            raise RuntimeError('portal-create')
+        self.session = str(created['results'].get('session_handle') or '')
+        if not self.session:
+            raise RuntimeError('portal-session')
+
+        select_token = 'select' + uuid.uuid4().hex[:8]
+        options = {
+            'handle_token': select_token,
+            'types': dbus.UInt32(1),
+            'multiple': False,
+            'cursor_mode': dbus.UInt32(2),
+            'persist_mode': dbus.UInt32(2),
+        }
+        if restore_token:
+            options['restore_token'] = str(restore_token)
+        screencast.SelectSources(self.session, options)
+        selected = wait(request(select_token), 20)
+        if selected.get('response') != 0:
+            raise RuntimeError('portal-select')
+
+        start_token = 'start' + uuid.uuid4().hex[:8]
+        screencast.Start(self.session, '', {'handle_token': start_token})
+        started = wait(request(start_token), 120)
+        if started.get('response') != 0:
+            raise RuntimeError('portal-cancel')
+        results = started.get('results') or {}
+        streams = results.get('streams') or []
+        if not streams:
+            raise RuntimeError('portal-stream')
+        self.node = int(streams[0][0])
+        self.restore_token = str(results.get('restore_token') or restore_token or '')
+        remote = screencast.OpenPipeWireRemote(self.session, {})
+        self.fd = remote.take() if hasattr(remote, 'take') else int(remote)
+        return self
+
+    def close(self):
+        if self.session and self.bus is not None:
+            try:
+                import dbus
+                session = self.bus.get_object('org.freedesktop.portal.Desktop', self.session)
+                dbus.Interface(session, 'org.freedesktop.portal.Session').Close()
+            except Exception:
+                pass
+        if self.fd is not None:
+            try:
+                os.close(int(self.fd))
+            except OSError:
+                pass
+        self.fd = None
+        self.session = ''
+        self.bus = None
+
+
 class Recorder(QObject):
     started = Signal()
     finished = Signal(str)
     error = Signal(str)
+    _portal_ok = Signal(int)
+    _portal_err = Signal()
+    _obs_ok = Signal()
+    _obs_err = Signal()
+    _obs_done = Signal(str)
 
     def __init__(self, config, library):
         super().__init__()
@@ -124,15 +327,27 @@ class Recorder(QObject):
         self.process = None
         self.target = None
         self.backend = ''
+        self.mode = 'screen'
         self._stopping = False
+        self._starting = False
         self._exit_code = 0
+        self._started_at = 0
+        self._cast = None
+        self._obs = None
+        self._obs_proc = None
+        self._obs_owned = False
         self._watch = QTimer(self)
         self._watch.setInterval(400)
         self._watch.timeout.connect(self._check_output)
+        self._portal_ok.connect(self._portal_ready)
+        self._portal_err.connect(self._portal_failed)
+        self._obs_ok.connect(self._obs_started)
+        self._obs_err.connect(self._obs_failed)
+        self._obs_done.connect(self._obs_stopped)
 
     @property
     def busy(self):
-        return self.process is not None
+        return self._starting or self.process is not None or self._obs is not None
 
     def toggle(self, mode='screen'):
         if self.busy:
@@ -144,87 +359,306 @@ class Recorder(QObject):
         if self.busy:
             self.error.emit('Запись уже идёт.')
             return
-        backend = recording_backend()
+        engine = self.config.get('record_engine', 'builtin')
+        backend = recording_backend(engine)
         if not backend:
-            self.error.emit('Для записи экрана нужен Spectacle, gpu-screen-recorder или ffmpeg.')
+            if engine == 'obs':
+                self.error.emit('Для записи через OBS нужен OBS Studio.')
+            else:
+                self.error.emit('Для записи экрана нужен gpu-screen-recorder, GStreamer, ffmpeg или Spectacle.')
             return
-        import uuid
-        from PySide6.QtCore import QDateTime
         folder = self.config.captures / QDateTime.currentDateTime().toString('yyyy-MM-dd')
         folder.mkdir(parents=True, exist_ok=True)
-        suffix = '.mp4' if backend in ('gsr', 'ffmpeg') else '.webm'
+        suffix = '.webm' if backend == 'spectacle' else '.mp4'
         self.target = folder / ('Recording_' + QDateTime.currentDateTime().toString('HH-mm-ss-zzz') + '_' + uuid.uuid4().hex[:6] + suffix)
+        self.backend = backend
+        self.mode = mode
+        self._stopping = False
+        self._exit_code = 0
+        self._started_at = time.time()
         fps = int(self.config.get('record_fps', 60) or 60)
+        if backend == 'obs':
+            self._starting = True
+            threading.Thread(target=self._start_obs, args=(fps,), daemon=True).start()
+            return
+        if backend == 'portal' and mode == 'screen':
+            self._starting = True
+            threading.Thread(target=self._start_portal, args=(fps,), daemon=True).start()
+            return
+        if backend == 'portal':
+            backend = 'spectacle' if _which('spectacle') else ('gsr' if _which('gpu-screen-recorder') else '')
+            if not backend:
+                self.error.emit('Для записи экрана нужен gpu-screen-recorder, GStreamer, ffmpeg или Spectacle.')
+                return
+            self.backend = backend
+        self._launch_process(backend, mode, fps)
+
+    def _launch_process(self, backend, mode, fps, pass_fds=()):
         if backend == 'gsr':
             args = _gsr_args(mode, fps, self.target)
         elif backend == 'spectacle':
             args = _spectacle_args(mode, self.target)
+        elif backend == 'gst':
+            args = _gst_args(pass_fds[0], self._cast.node, fps, self.target)
+        elif backend == 'pipewire':
+            args = _ffmpeg_pipewire_args(self._cast.node, fps, self.target, pick_encoder() or 'libx264')
         else:
-            args = _ffmpeg_args(mode, fps, self.target, pick_encoder() or 'libx264')
-        self.backend = backend
-        self._stopping = False
-        self.process = QProcess(self)
-        self.process.setProgram(args[0])
-        self.process.setArguments(args[1:])
-        self.process.finished.connect(self._done)
-        self.process.errorOccurred.connect(self._failed)
-        self.process.start()
-        if not self.process.waitForStarted(2500):
-            self.process.deleteLater()
+            args = _ffmpeg_x11_args(fps, self.target, pick_encoder() or 'libx264')
+        try:
+            self.process = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                pass_fds=tuple(pass_fds), start_new_session=True,
+            )
+        except OSError:
             self.process = None
+            self._starting = False
+            self._close_cast()
             self.error.emit('Не удалось начать запись экрана.')
+            return
+        self._starting = False
+        self._watch.start()
+        self.started.emit()
+
+    def _start_portal(self, fps):
+        token = str(self.config.get('screencast_token') or '')
+        cast = ScreenCast()
+        try:
+            try:
+                cast.open(token)
+            except Exception:
+                if token:
+                    self.config.save(screencast_token='')
+                    cast.close()
+                    cast = ScreenCast()
+                    cast.open('')
+                else:
+                    raise
+        except Exception:
+            self._portal_err.emit()
+            return
+        self._cast = cast
+        if cast.restore_token:
+            self.config.save(screencast_token=cast.restore_token)
+        self._portal_ok.emit(int(fps))
+
+    def _portal_ready(self, fps):
+        if self._stopping or not self._cast or self._cast.fd is None:
+            self._starting = False
+            self._close_cast()
+            if self._stopping:
+                self.error.emit('')
+            return
+        if gst_pipewire_ready():
+            self.backend = 'gst'
+            if self.target and gst_encoder() == 'vp8enc':
+                self.target = Path(self.target).with_suffix('.webm')
+            self._launch_process('gst', 'screen', fps, pass_fds=(int(self._cast.fd),))
+            return
+        if ffmpeg_pipewire_ready():
+            self.backend = 'pipewire'
+            self._launch_process('pipewire', 'screen', fps)
+            return
+        self._portal_failed()
+
+    def _portal_failed(self):
+        self._starting = False
+        self._close_cast()
+        if _which('spectacle') and not self._stopping:
+            self.backend = 'spectacle'
+            if self.target:
+                self.target = Path(self.target).with_suffix('.webm')
+            fps = int(self.config.get('record_fps', 60) or 60)
+            self._launch_process('spectacle', self.mode, fps)
+            return
+        if self._stopping:
+            self.error.emit('')
+        else:
+            self.error.emit('Не удалось начать запись экрана.')
+
+    def _start_obs(self, fps):
+        proc = None
+        owned = False
+        try:
+            output = self.config.root / 'obs-out'
+            settings = obsmod.ensure_profile(output, fps=fps)
+            password = str(settings.get('server_password') or '')
+            port = int(settings.get('server_port') or obsmod.PORT)
+            if not obsmod.obs_running():
+                proc = obsmod.launch_obs()
+                owned = True
+            client = obsmod.wait_for_client(port, password, timeout=22)
+            try:
+                client.request('SetCurrentProfile', {'profileName': obsmod.PROFILE})
+            except OSError:
+                pass
+            try:
+                client.request('SetCurrentSceneCollection', {'sceneCollectionName': obsmod.PROFILE})
+            except OSError:
+                pass
+            try:
+                client.request('SetCurrentProgramScene', {'sceneName': obsmod.SCENE})
+            except OSError:
+                pass
+            status = {}
+            try:
+                status = client.request('GetRecordStatus')
+            except OSError:
+                status = {}
+            if not status.get('outputActive'):
+                client.request('StartRecord')
+        except Exception:
+            self._obs_proc = proc
+            self._obs_owned = owned
+            self._obs_err.emit()
+            return
+        self._obs = client
+        self._obs_proc = proc
+        self._obs_owned = owned
+        self._obs_ok.emit()
+
+    def _obs_started(self):
+        self._starting = False
+        if self._stopping:
+            self.stop()
             return
         self._watch.start()
         self.started.emit()
 
+    def _obs_failed(self):
+        self._starting = False
+        proc = self._obs_proc
+        owned = self._obs_owned
+        self._obs_proc = None
+        self._obs_owned = False
+        if owned and proc and proc.poll() is None:
+            proc.terminate()
+        if self._stopping:
+            self.error.emit('')
+        else:
+            self.error.emit('Не удалось связаться с OBS.')
+
     def stop(self):
-        if not self.process or self._stopping:
+        if self._starting:
+            self._stopping = True
+            return
+        if not self.busy or self._stopping:
             return
         self._stopping = True
-        pid = int(self.process.processId() or 0)
-        if pid:
+        if self._obs is not None:
+            threading.Thread(target=self._stop_obs, daemon=True).start()
+            return
+        if self.backend == 'spectacle':
+            kind = {'region': 'r', 'window': 'w'}.get(self.mode, 's')
             try:
-                os.kill(pid, signal.SIGINT)
+                subprocess.Popen(
+                    ['spectacle', '--background', '--nonotify', '--record', kind],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
             except OSError:
                 pass
-        elif self.backend == 'spectacle':
-            # Spectacle treats a second recording request as stop.
-            QProcess.startDetached('spectacle', ['--record', 's'])
+        if self.process and self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGINT)
+            except OSError:
+                try:
+                    self.process.send_signal(signal.SIGINT)
+                except OSError:
+                    pass
         QTimer.singleShot(8000, self._force_stop)
 
-    def _force_stop(self):
-        if self.process and self.process.state() != QProcess.NotRunning:
-            self.process.kill()
+    def _stop_obs(self):
+        path = ''
+        client = self._obs
+        try:
+            if client is not None:
+                data = client.request('StopRecord', timeout=12)
+                path = str(data.get('outputPath') or '')
+        except Exception:
+            path = ''
+        self._obs_done.emit(path)
 
-    def _check_output(self):
-        # Spectacle in background mode can hand the file over and exit on its own
-        # after the tray icon is clicked; pick that up even without our stop().
-        if self.process and self.process.state() == QProcess.NotRunning:
-            self._done(self.process.exitCode(), None)
-
-    def _failed(self, _):
-        if not self.process:
-            return
+    def _obs_stopped(self, path):
         self._watch.stop()
-        self.process.deleteLater()
-        self.process = None
-        if self.target:
-            Path(self.target).unlink(missing_ok=True)
-        self.error.emit('Не удалось начать запись экрана.')
-
-    def _done(self, code, *_args):
-        if not self.process:
-            return
-        self._watch.stop()
-        self.process.deleteLater()
-        self.process = None
+        client = self._obs
+        self._obs = None
+        if client is not None:
+            client.close()
+        if self._obs_owned and self._obs_proc is not None:
+            if self._obs_proc.poll() is None:
+                self._obs_proc.terminate()
+                try:
+                    self._obs_proc.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    self._obs_proc.kill()
+        self._obs_proc = None
+        self._obs_owned = False
         target = self.target
         self.target = None
-        self._exit_code = code
+        source = Path(path) if path else None
+        if source and source.exists() and source.stat().st_size and target:
+            try:
+                if source.resolve() != Path(target).resolve():
+                    shutil.move(str(source), str(target))
+            except OSError:
+                target = source
+        self._accept_file(target)
+
+    def _force_stop(self):
+        if self.process and self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except OSError:
+                self.process.kill()
+
+    def _check_output(self):
+        if self._obs is not None:
+            return
+        if self.process and self.process.poll() is not None:
+            self._done(self.process.returncode)
+
+    def _done(self, code):
+        if not self.process:
+            return
+        self._watch.stop()
+        self.process = None
+        self._close_cast()
+        target = self.target
+        self.target = None
+        self._exit_code = code if code is not None else 0
+        if target and (not Path(target).exists() or Path(target).stat().st_size == 0):
+            found = self._find_loose_recording()
+            if found:
+                target = found
         if target and (not Path(target).exists() or Path(target).stat().st_size == 0) and self._stopping:
             QTimer.singleShot(600, lambda path=target: self._accept_file(path))
             return
         self._accept_file(target)
+
+    def _find_loose_recording(self):
+        if self.backend != 'spectacle':
+            return None
+        roots = [Path.home() / 'Videos', Path.home() / 'Видео', self.config.captures]
+        newest = None
+        newest_mtime = self._started_at - 1
+        for root in roots:
+            if not root.exists():
+                continue
+            for path in root.rglob('*'):
+                if path.suffix.lower() not in VIDEO_EXT:
+                    continue
+                try:
+                    mtime = path.stat().st_mtime
+                except OSError:
+                    continue
+                if mtime >= newest_mtime and path.stat().st_size:
+                    newest = path
+                    newest_mtime = mtime
+        return newest
+
+    def _close_cast(self):
+        if self._cast is not None:
+            self._cast.close()
+            self._cast = None
 
     def _accept_file(self, target):
         if target and Path(target).exists() and Path(target).stat().st_size > 0:

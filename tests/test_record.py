@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from framedock.core import Config, Library
+from framedock.obs import ensure_profile
 from framedock.record import Recorder, is_video, recording_backend
 from framedock.ui import Window
 from PySide6.QtWidgets import QApplication
@@ -17,11 +18,34 @@ class RecordHelpersTests(unittest.TestCase):
         self.assertTrue(is_video('clip.MP4'))
         self.assertFalse(is_video('shot.png'))
 
-    def test_backend_prefers_gpu_recorder_then_spectacle(self):
+    def test_backend_prefers_gpu_recorder_then_portal(self):
         with patch('framedock.record._which', side_effect=lambda name: '/usr/bin/' + name if name == 'gpu-screen-recorder' else ''):
             self.assertEqual(recording_backend(), 'gsr')
-        with patch('framedock.record._which', side_effect=lambda name: '/usr/bin/spectacle' if name == 'spectacle' else ''):
+        with patch('framedock.record._which', return_value=''), \
+             patch('framedock.record.portal_ready', return_value=True):
+            self.assertEqual(recording_backend(), 'portal')
+        with patch('framedock.record._which', side_effect=lambda name: '/usr/bin/spectacle' if name == 'spectacle' else ''), \
+             patch('framedock.record.portal_ready', return_value=False), \
+             patch('framedock.record._wayland', return_value=True):
             self.assertEqual(recording_backend(), 'spectacle')
+
+    def test_obs_engine_needs_obs(self):
+        with patch('framedock.obs.obs_binary', return_value=''):
+            self.assertEqual(recording_backend('obs'), '')
+        with patch('framedock.obs.obs_binary', return_value='/usr/bin/obs'):
+            self.assertEqual(recording_backend('obs'), 'obs')
+
+    def test_obs_profile_is_written_for_framedock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'obs'
+            output = Path(temp) / 'out'
+            settings = ensure_profile(output, fps=30, width=1280, height=720, root=root)
+            self.assertTrue((root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').exists())
+            scene = (root / 'basic' / 'scenes' / 'FrameDock.json').read_text(encoding='utf-8')
+            self.assertIn('pipewire-screen-capture-source', scene)
+            self.assertIn(str(output), (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
+            self.assertTrue(settings.get('server_enabled'))
+            self.assertIn('FPSCommon=30', (root / 'basic' / 'profiles' / 'FrameDock' / 'basic.ini').read_text(encoding='utf-8'))
 
 
 class RecordWindowTests(unittest.TestCase):
@@ -56,3 +80,26 @@ class RecordWindowTests(unittest.TestCase):
             self.assertTrue(self.window.capture.fast)
             take.assert_called_once_with('capture')
         self.window.recorder.process = None
+
+    def test_videos_view_keeps_recordings_in_date_order(self):
+        older = Path(self.temp.name) / 'old.mp4'
+        newer = Path(self.temp.name) / 'new.webm'
+        photo = Path(self.temp.name) / 'shot.png'
+        older.write_bytes(b'video')
+        newer.write_bytes(b'video')
+        photo.write_bytes(b'image')
+        old_id = self.lib.add(older, 'recording', created=10)
+        new_id = self.lib.add(newer, 'recording', created=20)
+        self.lib.add(photo, created=15)
+        from PySide6.QtCore import Qt
+        self.window.show_gallery('videos')
+        self.app.processEvents()
+        cards = [self.window.grid.item(i).data(Qt.UserRole) for i in range(self.window.grid.count())]
+        cards = [row for row in cards if row]
+        self.assertEqual([row['id'] for row in cards], [new_id, old_id])
+        self.assertEqual(self.window.view_buttons['videos'].count, 2)
+        self.window.show_gallery('all')
+        self.app.processEvents()
+        mixed = [self.window.grid.item(i).data(Qt.UserRole) for i in range(self.window.grid.count())]
+        mixed = [row['name'] for row in mixed if row]
+        self.assertEqual(mixed, ['new.webm', 'shot.png', 'old.mp4'])

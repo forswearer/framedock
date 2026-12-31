@@ -240,6 +240,7 @@ class EmptyState(QWidget):
         if self.action_kind=='search':self.owner.search.clear()
         elif self.action_kind=='tag':self.owner.set_tag_filter('')
         elif self.action_kind=='collection':self.owner.show_collection('')
+        elif self.action_kind=='record':self.owner.take('record')
         else:self.owner.take('capture')
     def update_state(self,key,query='',tag='',collection='',collection_name=''):
         query=(query or '').strip()
@@ -254,11 +255,12 @@ class EmptyState(QWidget):
         elif collection:
             self.icon_name='folder';self.title.setText(tr('Коллекция пуста'))
             self.hint.setText(trf('В коллекции «{name}» пока нет снимков.',name=collection_name or tr('Без коллекции')))
-            self.action_kind='collection';self.action.setText(tr('Показать все фото'));self.action.show()
+            self.action_kind='collection';self.action.setText(tr('Показать всё медиа'));self.action.show()
         else:
             options={
-                'all':('grid','Библиотека пуста','Сделай первый снимок — он появится здесь.','capture','Снять снимок'),
+                'all':('grid','Библиотека пуста','Сделай первый снимок или запись — они появятся здесь.','capture','Снять снимок'),
                 'recent':('clock','Нет недавних снимков','За выбранный период снимков нет.','capture','Снять снимок'),
+                'videos':('video','Нет видео','Записи экрана появятся здесь.','record','Запись (F7)'),
                 'unsorted':('folder','Нет несортированных','Снимки без коллекции появятся здесь.','capture','Снять снимок'),
                 'favorites':('star','В избранном пусто','Отмечай снимки звездой в инспекторе.',None,''),
                 'trash':('trash','Корзина пуста','Удалённые снимки можно восстановить отсюда.',None,''),
@@ -371,6 +373,10 @@ class Cards(QStyledItemDelegate):
             p.drawEllipse(play)
             p.setBrush(QColor(c['text']))
             path=QPainterPath();path.moveTo(play.center().x()-5,play.center().y()-8);path.lineTo(play.center().x()+8,play.center().y());path.lineTo(play.center().x()-5,play.center().y()+8);path.closeSubpath();p.drawPath(path)
+            badge=QRectF(ir.x()+8,ir.y()+8,52,18)
+            p.setBrush(QColor(12,14,20,210));p.drawRoundedRect(badge,6,6)
+            p.setPen(QColor(c['text']));p.setFont(self.window.card_meta_font)
+            p.drawText(badge,Qt.AlignCenter,tr('Видео'))
         if row.get('favorite'):
             star=self.window.card_star
             p.drawPixmap(QPointF(r.right()-31,r.bottom()-31),star)
@@ -729,7 +735,7 @@ class Window(QMainWindow):
         self.recent_range.setCurrentIndex(max(0,self.recent_range.findData(self.recent_days)))
         self.recent_range.currentIndexChanged.connect(self.recent_range_changed)
         layout.addWidget(self.recent_range)
-        for key,title,icon in [('all','Все фото','grid'),('unsorted','Несортированные','folder'),('favorites','Избранное','star'),('trash','Корзина','trash')]:
+        for key,title,icon in [('all','Медиа','grid'),('videos','Видео','video'),('unsorted','Несортированные','folder'),('favorites','Избранное','star'),('trash','Корзина','trash')]:
             layout.addWidget(self._nav_button(key,tr(title),icon))
         head=QHBoxLayout();head.setContentsMargins(0,0,4,0);head.setSpacing(4);head.addWidget(label(tr('Коллекции'),'navSection'),1,Qt.AlignBottom)
         self.collection_add=self.icon_button('plus',tr('Новая коллекция'),lambda:self.add_collection_dialog(),26);head.addWidget(self.collection_add)
@@ -775,10 +781,10 @@ class Window(QMainWindow):
     def update_view_buttons(self):
         counts=self.library.counts();total=sum(value for key,value in counts.items() if key!='trash')
         values={
-            'all':total,'unsorted':self.library.uncategorized_count(),'favorites':self.library.favorite_count(),
+            'all':total,'videos':self.library.video_count(),'unsorted':self.library.uncategorized_count(),'favorites':self.library.favorite_count(),
             'trash':counts.get('trash',0),'recent':self.library.recent_count(self.recent_days),
         }
-        labels={'recent':'Недавние','all':'Все фото','unsorted':'Несортированные','favorites':'Избранное','trash':'Корзина'}
+        labels={'recent':'Недавние','all':'Медиа','videos':'Видео','unsorted':'Несортированные','favorites':'Избранное','trash':'Корзина'}
         for key,title in labels.items():
             b=self.view_buttons.get(key)
             if b:
@@ -789,7 +795,7 @@ class Window(QMainWindow):
             if self.active_view=='recent':title=f"{tr('Недавние')} · {self.recent_range.currentText()}"
             elif self.active_view=='unsorted':title=tr('Несортированные')
             elif self.active_view.startswith('collection:'):
-                title=self.collection_names.get(self.active_view.split(':',1)[1],tr('Все фото'))
+                title=self.collection_names.get(self.active_view.split(':',1)[1],tr('Медиа'))
             else:title=tr(labels.get(self.active_view,self.active_view))
             self.view_heading.setText(title)
     def reveal_active_view(self):
@@ -1321,6 +1327,8 @@ class Window(QMainWindow):
         self.setting_row(shots,tr('Уведомление о снимке'),tr('Системное уведомление после каждого снимка.'),self.capture_notifications)
         self.record_fps=self.combo([('30','30'),('60','60')],str(self.config.get('record_fps',60)),lambda:self.config.save(record_fps=int(self.record_fps.currentData() or 60)))
         self.setting_row(shots,tr('Кадров в секунду'),tr('30 кадров/с меньше нагружает игру, 60 выглядит плавнее.'),self.record_fps)
+        self.record_engine=self.combo([('Встроенная запись','builtin'),('OBS Studio','obs')],self.config.get('record_engine','builtin'),lambda:self.config.save(record_engine=self.record_engine.currentData() or 'builtin'))
+        self.setting_row(shots,tr('Способ записи'),tr('По умолчанию F7 пишет экран сам. OBS запускается скрыто, сохраняет файл и закрывается.'),self.record_engine)
         start=self.settings_group(v,tr('Запуск'))
         self.autostart=Toggle();self.autostart.setChecked((Path.home()/'.config/autostart/io.framedock.App.desktop').exists());self.autostart.toggled.connect(self.apply_autostart)
         self.setting_row(start,tr('Запускать при входе'),tr('FrameDock стартует в трее, горячие клавиши работают сразу.'),self.autostart)
@@ -1727,6 +1735,8 @@ class Window(QMainWindow):
             self.current_filter='recent';self.active_collection=''
         elif key=='unsorted':
             self.current_filter='all';self.active_collection='__none__'
+        elif key=='videos':
+            self.current_filter='videos';self.active_collection=''
         elif key.startswith('collection:'):
             self.current_filter='all';self.active_collection=key.split(':',1)[1]
         else:
@@ -1922,7 +1932,7 @@ class Window(QMainWindow):
         if getattr(self,'_capture_hidden',False) or getattr(self,'_capture_restore',False):
             self.bring_forward()
         self._capture_restore=False;self._capture_hidden=False
-        self.notice(text,error=True)
+        if text:self.notice(text,error=True)
     def start_region_capture(self):
         if self.region_selector is not None:
             self.region_selector.raise_();self.region_selector.activateWindow();return

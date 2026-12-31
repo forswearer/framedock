@@ -1,5 +1,5 @@
 Name:           framedock
-Version:        2.20.0
+Version:        2.21.0
 Release:        1%{?dist}
 Summary:        Local screenshot library with OCR search
 License:        Apache-2.0
@@ -14,6 +14,8 @@ Recommends:     wl-clipboard
 Recommends:     python3-evdev
 Recommends:     spectacle
 Recommends:     ffmpeg
+Recommends:     gstreamer1-plugins-base
+Recommends:     pipewire-gstreamer
 Recommends:     tesseract-langpack-ukr
 Recommends:     wireplumber
 Recommends:     pulseaudio-utils
@@ -58,6 +60,12 @@ install -Dpm644 packaging/io.framedock.App.metainfo.xml %{buildroot}%{_datadir}/
 %doc README.md VALIDATION.md PERFORMANCE.md
 
 %changelog
+* Thu Dec 31 2026 FrameDock <framedock@localhost> - 2.21.0-1
+- Start F7 recording without asking the user to click a monitor.
+- Add optional OBS recording that uses a FrameDock profile and closes
+  OBS afterwards when FrameDock launched it.
+- Rename the library view to Media, mark video cards, and add a Videos view.
+
 * Thu Dec 31 2026 FrameDock <framedock@localhost> - 2.20.0-1
 - Add Ukrainian as an interface language.
 - Record the screen, a region or a window with F7 and keep the file

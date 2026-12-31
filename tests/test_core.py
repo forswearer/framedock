@@ -21,6 +21,10 @@ class StoreTests(unittest.TestCase):
         item=self.db.add(path,'recording')
         self.assertEqual(self.db.get(item)['source'],'recording')
         self.assertEqual(self.db.ocr_pending(),[])
+        photo=self.add('shot.png')
+        self.assertEqual([row['id'] for row in self.db.rows('videos')],[item])
+        self.assertEqual(self.db.video_count(),1)
+        self.assertEqual({row['id'] for row in self.db.rows('all')},{item,photo})
         folder=self.root/'shots'; folder.mkdir()
         old=folder/'Recording_old.mp4'; old.write_bytes(b'video-bytes')
         import os,time
@@ -392,6 +396,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.get('record_fps'),60)
         config.save(record_fps=30);self.assertEqual(Config(self.root).get('record_fps'),30)
         config.save(record_fps=45);self.assertEqual(config.get('record_fps'),60)
+        self.assertEqual(config.get('record_engine'),'builtin')
+        config.save(record_engine='obs');self.assertEqual(Config(self.root).get('record_engine'),'obs')
+        config.save(record_engine='spectacle');self.assertEqual(config.get('record_engine'),'builtin')
 
 class GestureTests(unittest.TestCase):
     def test_single_press_is_delayed(self):

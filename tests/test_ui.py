@@ -379,7 +379,7 @@ class WindowTests(unittest.TestCase):
         path=Path(self.temp.name)/'counted.png';path.write_bytes(b'image');self.lib.add(path)
         self.window.show_gallery('all');self.app.processEvents()
         button=self.window.view_buttons['all']
-        self.assertEqual(button.text(),tr('Все фото'))
+        self.assertEqual(button.text(),tr('Медиа'))
         self.assertEqual(button.count,1)
     def test_search_waits_for_a_typing_pause(self):
         for name in ('alpha.png','beta.png'):

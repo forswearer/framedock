@@ -26,6 +26,7 @@ AUTO_BACKUP_INTERVALS = (0, 1, 7, 30)
 COLLECTION_COLORS = ['#e8b06a', '#5fd0c0', '#8ab4f8', '#f08a8a', '#c49af0', '#a8d08d', '#f2c94c', '#9aa3ad']
 CAPTURE_SCOPES = {'fullscreen', 'current', 'activewindow'}
 RECORD_FPS = {30, 60}
+RECORD_ENGINES = {'builtin', 'obs'}
 UI_LANGUAGES = {'en', 'ru', 'uk'}
 SORT_ORDERS = {'newest', 'oldest'}
 MEDIA_ACTIONS = {'Next', 'Previous', 'PlayPause', 'Volume', 'None'}
@@ -47,7 +48,7 @@ DEFAULTS = {
         'capture_meta': 'Meta+F10', 'region': 'F9', 'review': 'F8',
         'clipboard': 'Meta+Shift+V', 'record': 'F7',
     },
-    'record_fps': 60,
+    'record_fps': 60, 'record_engine': 'builtin', 'screencast_token': '',
     'recent_days': 30, 'language': 'en', 'window_geometry': '',
     'ocr_enabled': True, 'ocr_languages': '',
 }
@@ -391,6 +392,8 @@ class Config:
         data['record_fps'] = _as_int(data.get('record_fps'), DEFAULTS['record_fps'], 30, 60)
         if data['record_fps'] not in RECORD_FPS:
             data['record_fps'] = DEFAULTS['record_fps']
+        data['record_engine'] = _as_choice(data.get('record_engine'), RECORD_ENGINES, DEFAULTS['record_engine'])
+        data['screencast_token'] = _as_text(data.get('screencast_token'))[:512]
         languages = _as_text(data.get('ocr_languages')).replace(',', '+').replace(' ', '')
         data['ocr_languages'] = languages if re.fullmatch(r'[a-z0-9_+]{0,64}', languages) else ''
         data['window_geometry'] = _as_text(data.get('window_geometry'))
@@ -808,10 +811,13 @@ class Library:
     def rows(self, status='all', search='', order='newest', tag='', collection='', since=None):
         sql = 'SELECT * FROM images WHERE '
         params = []
-        if status in ('all', 'recent'): sql += "status!='trash'"
+        if status in ('all', 'recent', 'videos'): sql += "status!='trash'"
         elif status == 'favorites': sql += "favorite=1 AND status!='trash'"
         else:
             sql += 'status=?'; params.append(status)
+        if status == 'videos':
+            sql += ' AND (' + ' OR '.join('lower(path) LIKE ?' for _ in VIDEO_EXT) + ')'
+            params += ['%' + ext for ext in sorted(VIDEO_EXT)]
         if search:
             terms = [term for term in str(search).casefold().split() if term]
             for term in terms:
@@ -853,6 +859,11 @@ class Library:
         since=time.time()-int(days)*86400
         with self.connect() as db:
             return db.execute("SELECT COUNT(*) FROM images WHERE status!='trash' AND created>=?",(since,)).fetchone()[0]
+    def video_count(self):
+        clause = ' OR '.join('lower(path) LIKE ?' for _ in VIDEO_EXT)
+        params = ['%' + ext for ext in sorted(VIDEO_EXT)]
+        with self.connect() as db:
+            return db.execute(f"SELECT COUNT(*) FROM images WHERE status!='trash' AND ({clause})", params).fetchone()[0]
     def update(self, item_id, **values):
         allowed = {'status','title','description','previous_status','favorite','source_url'}
         if not values or not set(values) <= allowed: raise ValueError('Invalid update')
