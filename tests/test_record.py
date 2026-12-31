@@ -1,12 +1,16 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import json
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from framedock.core import Config, Library
-from framedock.obs import ensure_profile
+from framedock.obs import ObsClient, ensure_profile
 from framedock.record import Recorder, is_video, recording_backend
 from framedock.ui import Window
 from PySide6.QtWidgets import QApplication
@@ -53,6 +57,78 @@ class RecordHelpersTests(unittest.TestCase):
             scene_path.write_text('{"keep": true}', encoding='utf-8')
             ensure_profile(output, fps=30, width=1280, height=720, root=root)
             self.assertEqual(scene_path.read_text(encoding='utf-8'), '{"keep": true}')
+
+    def test_obs_client_keeps_hello_sent_with_the_handshake(self):
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        hello = json.dumps({'op': 0, 'd': {'obsWebSocketVersion': '5.0.0', 'rpcVersion': 1}}).encode()
+        identified = json.dumps({'op': 2, 'd': {'negotiatedRpcVersion': 1}}).encode()
+
+        def frame(payload):
+            return bytes([0x81, len(payload)]) + payload
+
+        def serve():
+            conn, _addr = server.accept()
+            data = b''
+            while b'\r\n\r\n' not in data:
+                data += conn.recv(4096)
+            # Hello shares the packet with the HTTP upgrade. The client used
+            # to discard those bytes and then wait forever for a second Hello.
+            conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\n\r\n' + frame(hello))
+            conn.settimeout(3)
+            try:
+                conn.recv(4096)
+            except socket.timeout:
+                pass
+            conn.sendall(frame(identified))
+            conn.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        client = ObsClient(port=port)
+        client.connect(timeout=3)
+        self.assertIsNotNone(client.sock)
+        client.close()
+        thread.join(timeout=3)
+        server.close()
+
+    def test_obs_client_waits_when_hello_arrives_late(self):
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        hello = json.dumps({'op': 0, 'd': {'obsWebSocketVersion': '5.0.0', 'rpcVersion': 1}}).encode()
+        identified = json.dumps({'op': 2, 'd': {'negotiatedRpcVersion': 1}}).encode()
+
+        def frame(payload):
+            return bytes([0x81, len(payload)]) + payload
+
+        def serve():
+            conn, _addr = server.accept()
+            data = b''
+            while b'\r\n\r\n' not in data:
+                data += conn.recv(4096)
+            conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\n\r\n')
+            time.sleep(1.4)
+            conn.sendall(frame(hello))
+            conn.settimeout(3)
+            try:
+                conn.recv(4096)
+            except socket.timeout:
+                pass
+            conn.sendall(frame(identified))
+            conn.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        client = ObsClient(port=port)
+        client.connect(timeout=3)
+        self.assertIsNotNone(client.sock)
+        client.close()
+        thread.join(timeout=3)
+        server.close()
 
 
 class RecordWindowTests(unittest.TestCase):

@@ -1910,6 +1910,12 @@ class Window(QMainWindow):
             return self.notice('Предыдущий захват ещё не завершён.')
         self._capture_restore=bool(self.isVisible() and self.isActiveWindow())
         self._capture_hidden=self.isVisible()
+        if self.config.get('record_engine')=='obs':
+            # OBS opens the system screen prompt itself. Hiding FrameDock
+            # first made that click land nowhere and hid the error.
+            self.notify('Запись через OBS','Если система спросит экран, подтверди его. F7 остановит запись.')
+            self.recorder.start(mode)
+            return
         self.notice('Запускаю запись…')
         if self.isVisible():
             self.hide(); QTimer.singleShot(80,lambda:self.recorder.start(mode))
@@ -1933,7 +1939,9 @@ class Window(QMainWindow):
         if getattr(self,'_capture_hidden',False) or getattr(self,'_capture_restore',False):
             self.bring_forward()
         self._capture_restore=False;self._capture_hidden=False
-        if text:self.notice(text,error=True)
+        if text:
+            self.notify('Запись экрана',text)
+            if self.isVisible():self.notice(text,error=True)
     def start_region_capture(self):
         if self.region_selector is not None:
             self.region_selector.raise_();self.region_selector.activateWindow();return

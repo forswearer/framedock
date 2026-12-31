@@ -341,6 +341,7 @@ class Recorder(QObject):
         self._obs = None
         self._obs_proc = None
         self._obs_owned = False
+        self._obs_error = ''
         self._watch = QTimer(self)
         self._watch.setInterval(400)
         self._watch.timeout.connect(self._check_output)
@@ -491,6 +492,7 @@ class Recorder(QObject):
     def _start_obs(self, fps):
         proc = None
         owned = False
+        client = None
         try:
             output = self.config.root / 'obs-out'
             settings = obsmod.ensure_profile(output, fps=fps)
@@ -499,17 +501,27 @@ class Recorder(QObject):
             if not obsmod.obs_running():
                 proc = obsmod.launch_obs()
                 owned = True
-            client = obsmod.wait_for_client(port, password, timeout=22)
             try:
-                client.request('SetCurrentProfile', {'profileName': obsmod.PROFILE})
+                client = obsmod.wait_for_client(port, password, timeout=22)
+            except OSError:
+                # A previous F7 can leave our OBS in the tray with the
+                # websocket still closed. Restart that process once.
+                if owned or not obsmod.framedock_obs_running():
+                    raise
+                obsmod.stop_framedock_obs()
+                proc = obsmod.launch_obs()
+                owned = True
+                client = obsmod.wait_for_client(port, password, timeout=22)
+            try:
+                client.request('SetCurrentProfile', {'profileName': obsmod.PROFILE}, timeout=15)
             except OSError:
                 pass
             try:
-                client.request('SetCurrentSceneCollection', {'sceneCollectionName': obsmod.PROFILE})
+                client.request('SetCurrentSceneCollection', {'sceneCollectionName': obsmod.PROFILE}, timeout=20)
             except OSError:
                 pass
             try:
-                client.request('SetCurrentProgramScene', {'sceneName': obsmod.SCENE})
+                client.request('SetCurrentProgramScene', {'sceneName': obsmod.SCENE}, timeout=8)
             except OSError:
                 pass
             status = {}
@@ -518,18 +530,39 @@ class Recorder(QObject):
             except OSError:
                 status = {}
             if not status.get('outputActive'):
-                client.request('StartRecord')
-            deadline = time.time() + 20
+                try:
+                    client.request('StartRecord', timeout=8)
+                except (OSError, TimeoutError):
+                    pass
+            # The screen prompt can sit open while the user clicks. A single
+            # websocket timeout here used to abort the whole start.
+            deadline = time.time() + 45
+            active = False
+            asked = time.time()
             while time.time() < deadline:
-                status = client.request('GetRecordStatus')
+                try:
+                    status = client.request('GetRecordStatus', timeout=4)
+                except (OSError, TimeoutError):
+                    time.sleep(0.3)
+                    continue
                 if status.get('outputActive'):
+                    active = True
                     break
+                if time.time() - asked > 3:
+                    try:
+                        client.request('StartRecord', timeout=4)
+                    except (OSError, TimeoutError):
+                        pass
+                    asked = time.time()
                 time.sleep(0.3)
-            else:
+            if not active:
                 raise OSError('OBS did not start recording')
-        except Exception:
+        except Exception as exc:
+            if client is not None:
+                client.close()
             self._obs_proc = proc
             self._obs_owned = owned
+            self._obs_error = str(exc)
             self._obs_err.emit()
             return
         self._obs = client
@@ -555,8 +588,10 @@ class Recorder(QObject):
             proc.terminate()
         if self._stopping:
             self.error.emit('')
+        elif 'did not start recording' in (self._obs_error or ''):
+            self.error.emit('OBS не начал запись. Если система спрашивала экран, подтверди его и нажми F7 ещё раз.')
         else:
-            self.error.emit('Не удалось связаться с OBS.')
+            self.error.emit('Не удалось связаться с OBS. Закрой OBS и нажми F7 ещё раз.')
 
     def stop(self):
         if self._starting:

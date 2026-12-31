@@ -254,7 +254,30 @@ def websocket_settings(root=None):
     }
 
 
+def _obs_processes():
+    found = []
+    proc = Path('/proc')
+    if not proc.exists():
+        return found
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / 'cmdline').read_bytes()
+        except OSError:
+            continue
+        args = [part.decode('utf-8', 'replace') for part in raw.split(b'\0') if part]
+        if not args:
+            continue
+        names = [Path(arg).name for arg in args[:6]]
+        if any(name in ('obs', 'obs-studio') for name in names) or 'com.obsproject.Studio' in args:
+            found.append((int(entry.name), args))
+    return found
+
+
 def obs_running():
+    if _obs_processes():
+        return True
     try:
         result = subprocess.run(['pgrep', '-x', 'obs'], capture_output=True, timeout=2)
         if result.returncode == 0:
@@ -268,12 +291,43 @@ def obs_running():
         return False
 
 
+def framedock_obs_running():
+    for _pid, args in _obs_processes():
+        if '--profile' in args and PROFILE in args:
+            return True
+        if '--collection' in args and PROFILE in args:
+            return True
+    return False
+
+
+def stop_framedock_obs():
+    for pid, args in _obs_processes():
+        if PROFILE not in args:
+            continue
+        if '--profile' not in args and '--collection' not in args:
+            continue
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    deadline = time.time() + 4
+    while time.time() < deadline and framedock_obs_running():
+        time.sleep(0.2)
+    if framedock_obs_running():
+        for pid, args in _obs_processes():
+            if PROFILE in args and ('--profile' in args or '--collection' in args):
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+
+
 def launch_obs():
     command = obs_command()
     if not command:
         raise RuntimeError('missing-obs')
     args = command + [
-        '--disable-shutdown-check', '--minimize-to-tray',
+        '--disable-shutdown-check', '--minimize-to-tray', '--startrecording',
         '--profile', PROFILE, '--collection', PROFILE, '--scene', SCENE,
     ]
     return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -287,10 +341,12 @@ class ObsClient:
         self.port = int(port)
         self.password = password or ''
         self.sock = None
+        self._buf = b''
         self._id = 0
 
     def connect(self, timeout=3):
         self.close()
+        self._buf = b''
         sock = socket.create_connection((self.host, self.port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         request = (
@@ -305,10 +361,14 @@ class ObsClient:
             if not chunk:
                 raise OSError('OBS websocket closed during handshake')
             header += chunk
-        if b'101' not in header.split(b'\r\n', 1)[0]:
+        head, _, rest = header.partition(b'\r\n\r\n')
+        if b'101' not in head.split(b'\r\n', 1)[0]:
             raise OSError('OBS websocket handshake failed')
+        # OBS often sends Hello in the same packet as the HTTP upgrade.
+        self._buf = rest
+        sock.settimeout(1)
         self.sock = sock
-        hello = self._recv()
+        hello = self._recv_until(time.time() + max(3, timeout))
         if hello.get('op') != 0:
             raise OSError('OBS websocket hello missing')
         identify = {'rpcVersion': 1}
@@ -321,9 +381,18 @@ class ObsClient:
                 hashlib.sha256((secret + auth['challenge']).encode()).digest()
             ).decode()
         self._send({'op': 1, 'd': identify})
-        identified = self._recv()
+        identified = self._recv_until(time.time() + max(3, timeout))
         if identified.get('op') != 2:
             raise OSError('OBS websocket identify failed')
+
+    def _recv_until(self, deadline):
+        while True:
+            try:
+                return self._recv()
+            except TimeoutError:
+                if time.time() >= deadline:
+                    raise
+                continue
 
     def close(self):
         if self.sock is not None:
@@ -332,6 +401,7 @@ class ObsClient:
             except OSError:
                 pass
             self.sock = None
+        self._buf = b''
 
     def request(self, request_type, data=None, timeout=8):
         self._id += 1
@@ -342,7 +412,10 @@ class ObsClient:
         self._send({'op': 6, 'd': payload})
         deadline = time.time() + timeout
         while time.time() < deadline:
-            message = self._recv()
+            try:
+                message = self._recv()
+            except TimeoutError:
+                continue
             if message.get('op') != 7:
                 continue
             body = message.get('d') or {}
@@ -392,13 +465,16 @@ class ObsClient:
         return json.loads(data.decode())
 
     def _read(self, size):
-        chunks = b''
-        while len(chunks) < size:
-            piece = self.sock.recv(size - len(chunks))
+        while len(self._buf) < size:
+            try:
+                piece = self.sock.recv(size - len(self._buf))
+            except socket.timeout:
+                raise TimeoutError('OBS websocket read timed out')
             if not piece:
                 raise OSError('OBS websocket closed')
-            chunks += piece
-        return chunks
+            self._buf += piece
+        data, self._buf = self._buf[:size], self._buf[size:]
+        return data
 
 
 def wait_for_client(port, password, timeout=20):

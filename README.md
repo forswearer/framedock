@@ -1,6 +1,6 @@
 # FrameDock
 
-A local-first screenshot library and notes workspace for Fedora KDE, with local OCR text search, screen recording and Logitech G435 button controls. Version 2.21.0.
+A local-first screenshot library and notes workspace for Fedora KDE, with local OCR text search, screen recording and Logitech G435 button controls. Version 2.21.2.
 
 The interface is English by default. Russian and Ukrainian are available under **Settings → Advanced → Language**. Changing the language is saved immediately and applied after a restart.
 
